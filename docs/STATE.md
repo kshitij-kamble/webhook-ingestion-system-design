@@ -4,9 +4,7 @@
 
 ## Active arcs
 
-| Topic | Phase | Updated | Backlog |
-|---|---|---|---|
-| [webhook-ingestion-design](phases/2026-12-22-webhook-ingestion-design/index.md) | reconcile | 2026-12-22 |  |
+_None._
 
 ## Backlog
 
@@ -31,6 +29,7 @@ open: 6 · in-progress: 0 · done: 0 · dropped: 0
 
 ## Recent activity
 
+- 2026-12-23 — Arc webhook-ingestion-design done; chat history exported again
 - 2026-12-22 — Backlog: six punted items added (#3-#8); starter leftovers removed
 - 2026-12-22 — Arc webhook-ingestion-design: design reviewed by the user; chat history exported
 - 2026-12-22 — Arc webhook-ingestion-design: reconcile entered; done gates checked, chat export script written
@@ -40,4 +39,3 @@ open: 6 · in-progress: 0 · done: 0 · dropped: 0
 - 2026-12-22 — Arc webhook-ingestion-design: prep written, first draft of docs/DESIGN.md
 - 2026-12-22 — ADR 0006 accepted: Expire event IDs by dropping daily partitions
 - 2026-12-22 — ADR 0005 accepted: Use Redpanda as the replicated log
-- 2026-12-22 — ADRs 0001-0004 accepted: replicated log, transactional inbox, spill to object storage, no ordering

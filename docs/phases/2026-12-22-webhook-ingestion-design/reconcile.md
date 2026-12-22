@@ -36,6 +36,7 @@ In the backlog since 2026-12-22: archive replay tool (#3); reconciliation job (#
 metrics and alerts (#5); large-body storage (#6); a test with a full-size inbox (#7);
 an outage test longer than the log client's 5-minute poll limit (#8).
 
-## Still open
+## Closed
 
-- `docs/chat-history.html` ends shortly before PR #2 was opened; export it again before submission
+Closed on 2026-12-23, with the approval of the user. PR #2 is merged and issue #1 is closed.
+`docs/chat-history.html` was exported again on that day. It ends just before the final commit.
