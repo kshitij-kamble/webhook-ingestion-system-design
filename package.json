@@ -18,7 +18,7 @@
     "load": "node src/demo/load.ts",
     "ops": "node src/ops/cli.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "biome check src test",
+    "lint": "biome check src test scripts",
     "test": "node --test \"test/unit/*.test.ts\"",
     "test:integration": "node --test \"test/integration/*.test.ts\"",
     "test:failure": "node --test --test-concurrency=1 \"test/failure/*.test.ts\""

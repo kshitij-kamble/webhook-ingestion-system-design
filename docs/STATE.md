@@ -6,7 +6,7 @@
 
 | Topic | Phase | Updated | Backlog |
 |---|---|---|---|
-| [webhook-ingestion-design](phases/2026-12-22-webhook-ingestion-design/index.md) | implement | 2026-12-22 |  |
+| [webhook-ingestion-design](phases/2026-12-22-webhook-ingestion-design/index.md) | reconcile | 2026-12-22 |  |
 
 ## Backlog
 
@@ -22,6 +22,8 @@ _Empty._
 
 ## Recent activity
 
+- 2026-12-22 — Arc webhook-ingestion-design: design reviewed by the user; chat history exported
+- 2026-12-22 — Arc webhook-ingestion-design: reconcile entered; done gates checked, chat export script written
 - 2026-12-22 — Arc webhook-ingestion-design: load test run on the laptop, results in DESIGN.md section 11; archiver memory capped
 - 2026-12-22 — Arc webhook-ingestion-design: remaining components built; failure tests T1-T11 pass, load test still to run
 - 2026-12-22 — Arc webhook-ingestion-design: align passed; core pipeline built, tests pass
@@ -30,4 +32,3 @@ _Empty._
 - 2026-12-22 — ADR 0005 accepted: Use Redpanda as the replicated log
 - 2026-12-22 — ADRs 0001-0004 accepted: replicated log, transactional inbox, spill to object storage, no ordering
 - 2026-12-22 — Arc webhook-ingestion-design started (#1)
-- 2026-12-22 — Project bootstrapped from claude-project-starter

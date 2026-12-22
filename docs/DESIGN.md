@@ -5,7 +5,7 @@ A design for receiving 1 TB of webhooks a day from third-party providers.
 - **No accepted event is lost**, even while databases or downstream services are down (for the database, up to 72 hours).
 - **A repeated delivery has no second effect.**
 
-_Status: draft with first measurements, 2026-12-22. Sizes marked [estimate] are
+_Status: reviewed, with first measurements, 2026-12-22. Sizes marked [estimate] are
 arithmetic or judgement. Section 11 holds what was measured, and its limits._
 
 ## 1. The design in one page

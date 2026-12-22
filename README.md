@@ -4,7 +4,7 @@ A portfolio-grade system design for ingesting 1 TB of webhooks a day: ignore dup
 
 ## Status
 
-The [design document](docs/DESIGN.md) is a draft, and the reference implementation runs
+The [design document](docs/DESIGN.md) is complete, and the reference implementation runs
 locally. Its correctness and failure tests pass; a first load test
 has run on a laptop. See [the evidence](docs/DESIGN.md#11-evidence) and [the decision records](docs/adr/).
 
@@ -41,6 +41,7 @@ The load generator uses all the CPU it can get, so close other heavy programs fi
 
 ## Project docs
 
+- [AI chat history](docs/chat-history.html) (HTML; download it and open it in a browser)
 - [Backlog](docs/backlog.md)
 - [Acceptance criteria](docs/acceptance-criteria.md)
 - [Definition of done](docs/definition-of-done.md)
