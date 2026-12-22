@@ -1,8 +1,8 @@
 # Webhook Ingestion System Design
 
-A portfolio-grade system design for reliably ingesting webhooks from third-party providers, with a small reference implementation that demonstrates the key ideas. It is for engineers and interviewers who want to see the design, its trade-offs and working proof of them.
+A portfolio-grade system design for ingesting 1 TB of webhooks a day: ignore duplicate deliveries so no event takes effect twice, and keep every accepted event safe even when downstream services crash. A small reference implementation proves the key ideas on a laptop.
 
-**Stack: TypeScript on Node.js; framework, queue and database not chosen yet.** Record each hard-to-reverse stack choice as an ADR
+**Stack: TypeScript on Node.js, cloud-neutral, local demo in Docker; framework, queue and database not chosen yet.** Record each hard-to-reverse stack choice as an ADR
 (`/decision new`) before building on it, then fill in *Commands* below.
 
 ## Start of session

@@ -1,10 +1,10 @@
 # Webhook Ingestion System Design
 
-A portfolio-grade system design for reliably ingesting webhooks from third-party providers, with a small reference implementation that demonstrates the key ideas. It is for engineers and interviewers who want to see the design, its trade-offs and working proof of them.
+A portfolio-grade system design for ingesting 1 TB of webhooks a day: ignore duplicate deliveries so no event takes effect twice, and keep every accepted event safe even when downstream services crash. A small reference implementation proves the key ideas on a laptop.
 
 ## Status
 
-Early setup: no design or code yet. See [the current state](docs/STATE.md) and
+Design in progress ([arc](docs/phases/2026-12-22-webhook-ingestion-design/index.md)); no code yet. See [the current state](docs/STATE.md) and
 [the decision records](docs/adr/).
 
 ## Goals

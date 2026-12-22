@@ -4,7 +4,9 @@
 
 ## Active arcs
 
-_None._
+| Topic | Phase | Updated | Backlog |
+|---|---|---|---|
+| [webhook-ingestion-design](phases/2026-12-22-webhook-ingestion-design/index.md) | ideate | 2026-12-22 |  |
 
 ## Backlog
 
@@ -16,4 +18,5 @@ _None._
 
 ## Recent activity
 
+- 2026-12-22 — Arc webhook-ingestion-design started (#1)
 - 2026-12-22 — Project bootstrapped from claude-project-starter
