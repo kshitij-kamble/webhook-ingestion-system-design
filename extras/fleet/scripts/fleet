@@ -1,0 +1,621 @@
+#!/usr/bin/env bash
+# fleet — helper for the fleet skill (one supervisor Claude, many worker Claudes).
+# Backends for terminal workers, in order of preference: herdr -> wezterm -> ghostty.
+# Run `fleet help` for usage.
+set -uo pipefail
+
+CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+STATE="${FLEET_STATE:-$HOME/.local/state/claude-fleet}"
+[ -f "$HOME/.config/claude-fleet/config" ] && . "$HOME/.config/claude-fleet/config"
+SOFT="${FLEET_CTX_SOFT:-150000}"   # tokens in context -> start handover
+HARD="${FLEET_CTX_HARD:-200000}"   # tokens in context -> block work until handover is written
+FIT="${FLEET_CTX_FIT:-80000}"      # tokens in context -> above this, reset before giving a new lane
+WARN_STEP="${FLEET_WARN_STEP:-10000}"
+WAITING_RE='^[`*_ ]*WAITING:'
+MODE="${FLEET_PERMISSION_MODE:-auto}"  # workers start in auto mode so nothing waits on a prompt
+MODEL="${FLEET_MODEL:-sonnet}"          # routine work; the supervisor passes --model opus[1m] for hard tasks
+EFFORT="${FLEET_EFFORT:-medium}"
+self_path() { echo "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"; }  # a function: hooks run this script on every tool call, and each process start costs ~0.1 s on Windows
+
+# Git Bash rewrites any argument starting with / into a Windows path when calling a native
+# program, so herdr would receive "C:/.../Git/clear" instead of "/clear". No effect off Windows.
+export MSYS2_ARG_CONV_EXCL="${MSYS2_ARG_CONV_EXCL:+$MSYS2_ARG_CONV_EXCL;}/fleet;/clear"
+
+die() { echo "fleet: $*" >&2; exit 1; }
+abs_path() { local d; d=$(cd "$(dirname "$1")" && { pwd -W 2>/dev/null || pwd; }) && echo "$d/$(basename "$1")"; }  # pwd -W: C:/... on Windows, readable by native Claude
+# cygpath -m turns /c/Users/... into C:/Users/..., the form native Windows Claude can open. No-op elsewhere.
+winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi; }
+need() { command -v "$1" >/dev/null 2>&1 || die "missing dependency: $1"; }
+need jq
+
+fleet_dir() {
+  if [ -n "${FLEET_DIR:-}" ]; then echo "$FLEET_DIR"; return; fi
+  local root; root=$(git rev-parse --show-toplevel 2>/dev/null) || root=$(winpath "$PWD")
+  echo "$root/.claude/fleet"
+}
+project_of() { basename "$(dirname "$(dirname "${1:-$(fleet_dir)}")")"; }  # <repo>/.claude/fleet -> repo name
+member_file() { echo "$(fleet_dir)/members/$1.json"; }
+member() { local f; f=$(member_file "$1"); [ -f "$f" ] || die "no member '$1' (see: fleet status)"; cat "$f"; }
+repo_of() { dirname "$(dirname "${1:-$(fleet_dir)}")"; }
+agent_of() { echo "$(project_of "${2:-}")-${1#"$(project_of "${2:-}")-"}"; }  # fleet name -> <project>-<name>
+supervisor_agent() { # [fleet_dir] -> the supervisor's SendMessage name
+  # A supervisor started without -n gets an automatic name like <project>-95, so <project>-supervisor
+  # can be unreachable; its registration records the name ListAgents really shows.
+  local d="${1:-$(fleet_dir)}" a=""
+  [ -f "$d/members/supervisor.json" ] && a=$(jq -r '.agent_name // ""' "$d/members/supervisor.json")
+  echo "${a:-$(agent_of supervisor "$d")}"
+}
+
+handover_dir() { # [fleet_dir] -> where live handovers go
+  local d="${1:-$(fleet_dir)}"
+  if [ -n "${FLEET_HANDOVER_DIR:-}" ]; then
+    case "$FLEET_HANDOVER_DIR" in /*) echo "$FLEET_HANDOVER_DIR";; *) echo "$(repo_of "$d")/$FLEET_HANDOVER_DIR";; esac
+  elif git -C "$(repo_of "$d")" rev-parse >/dev/null 2>&1; then echo "$(repo_of "$d")/docs/handovers"
+  else echo "$d/handovers"; fi
+}
+handover_file() { echo "$(handover_dir "${2:-}")/$(agent_of "$1" "${2:-}").md"; }  # name [fleet_dir]
+
+find_transcript() { # session id -> transcript path
+  find "$CONFIG_DIR/projects" "$HOME/.claude/projects" -maxdepth 2 -name "$1.jsonl" 2>/dev/null | head -1
+}
+
+ctx_tokens() { # transcript [any] -> tokens in context at the latest assistant turn
+  local t="$1" filt='(.isSidechain|not)'
+  [ "${2:-}" = any ] && filt='true'
+  [ -f "$t" ] || { echo 0; return; }
+  # a turn with an advisor call sums every iteration in .usage; only the last model message is the context
+  local n; n=$(tail -n 400 "$t" | jq -nrR "[inputs | fromjson? | select(.message.usage? and $filt) | .message.usage
+      | ((.iterations // []) | map(select(.type == \"message\")) | last) // .
+      | (.input_tokens//0)+(.cache_creation_input_tokens//0)+(.cache_read_input_tokens//0)] | last // 0" 2>/dev/null)
+  echo "${n:-0}"
+}
+
+level() { if [ "$1" -ge "$HARD" ]; then echo hard; elif [ "$1" -ge "$SOFT" ]; then echo soft; else echo ok; fi; }
+fitness() { if [ "$1" -lt "$FIT" ]; then echo lane; elif [ "$1" -lt $(( SOFT - 30000 )) ]; then echo small; else echo reset; fi; }
+k() { echo "$(( $1 / 1000 ))k"; }
+
+pane_guard() { # member-json -> dies unless the herdr pane still belongs to this member
+  local m="$1" p want title cwd
+  [ "$(jq -r .backend <<<"$m")" = herdr ] || return 0
+  p=$(jq -r .pane <<<"$m"); want=$(jq -r '.agent_name // ""' <<<"$m")
+  IFS=$'\t' read -r cwd title < <(herdr pane get "$p" 2>/dev/null | jq -r '.result.pane | [(.cwd // "" | gsub("\\\\"; "/")), .terminal_title_stripped // ""] | @tsv')  # herdr on Windows reports C:\..., the member file holds C:/...
+  title=${title%$'\r'}
+  [ -n "$cwd" ] || die "pane $p is gone"
+  [[ "$cwd" == "$(jq -r .cwd <<<"$m")"* ]] || die "pane $p cwd is $cwd, not this project; refusing"
+  [ -z "$want" ] || [[ "$title" == *"$want"* ]] && return 0
+  # Claude retitles the terminal with the chat topic, so also accept the pane when herdr runs the recorded session
+  local sid; sid=$(jq -r '.session_id // ""' <<<"$m")
+  [ -n "$sid" ] && [ "$(agent_session "$p")" = "$sid" ] && return 0
+  die "pane $p title is '$title', not '$want', and its session is not $sid; refusing"
+}
+
+agent_session() { herdr agent get "$1" 2>/dev/null | jq -r '.result.agent.agent_session.value // ""'; }
+
+member_transcript() { # member-file -> the member's current transcript, refreshing a stale record
+  # The record goes stale when a member starts a new session that never re-registers (a /clear, or
+  # a new cwd, which moves the transcript to another projects/ folder). herdr knows the live session.
+  local f="$1" t sid nt
+  t=$(jq -r '.transcript // ""' "$f")
+  if [ "$(jq -r .backend "$f")" = herdr ]; then
+    sid=$(agent_session "$(jq -r .pane "$f")")
+    if [ -n "$sid" ] && [ "$sid" != "$(jq -r '.session_id // ""' "$f")" ]; then
+      nt=$(find_transcript "$sid")
+      if [ -n "$nt" ]; then
+        t=$nt
+        jq --arg s "$sid" --arg t "$t" '.session_id = $s | .transcript = $t' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+      fi
+    fi
+  fi
+  echo "$t"
+}
+
+detect_backend() {
+  if [ "${HERDR_ENV:-}" = 1 ] && command -v herdr >/dev/null; then echo herdr
+  elif command -v wezterm >/dev/null && wezterm cli list >/dev/null 2>&1; then echo wezterm
+  elif [ -d /Applications/Ghostty.app ]; then echo ghostty
+  else die "no terminal backend found (herdr, wezterm, ghostty)"; fi
+}
+
+# ---- low-level delivery -------------------------------------------------------
+deliver() { # backend pane text
+  case "$1" in
+    herdr)   herdr agent prompt "$2" "$3" >/dev/null ;;
+    wezterm) wezterm cli send-text --pane-id "$2" --no-paste "$3" && sleep 0.3 \
+               && wezterm cli send-text --pane-id "$2" --no-paste $'\r' ;;
+    *) die "backend '$1' cannot receive text automatically; ask the user to paste it" ;;
+  esac
+}
+
+# GNU stat (Linux, Git Bash on Windows) takes -c %.9Y; BSD/macOS stat takes -f %Fm.
+# GNU `stat -f` means filesystem info, which changes with free disk space and never looks idle.
+# Sub-second precision: with whole seconds, a write inside a short quiet window can go unseen.
+mtime() { stat -c %.9Y "$1" 2>/dev/null || stat -f %Fm "$1"; }
+
+transcript_idle() { # transcript [quiet_s] -> 0 when the last assistant turn ended and file is quiet
+  local t="$1" quiet="${2:-4}" m1 m2 stop
+  [ -f "$t" ] || return 1
+  m1=$(mtime "$t"); sleep "$quiet"; m2=$(mtime "$t")
+  [ "$m1" = "$m2" ] || return 1
+  stop=$(tail -n 50 "$t" | jq -rR 'fromjson? | select(.type=="assistant") | .message.stop_reason // ""' | tail -1)
+  [ "$stop" = end_turn ]
+}
+
+wait_idle() { # backend pane transcript timeout_s
+  local b="$1" p="$2" t="$3" to="${4:-1800}" start=$SECONDS grace st
+  if [ "$b" != herdr ]; then
+    [ -z "$t" ] && return 0
+    until transcript_idle "$t"; do (( SECONDS - start > to )) && return 1; done
+    return 0
+  fi
+  while (( SECONDS - start <= to )); do
+    herdr agent wait "$p" --until idle --until done --timeout $(( (to - SECONDS + start) * 1000 )) >/dev/null 2>&1 || return 1
+    [ -z "$t" ] && return 0
+    # herdr can flash idle between tool calls, so the transcript must agree; but a transcript that
+    # never shows a finished turn (stale, or cut off by a /clear) must not hold us for the full timeout.
+    grace=$(( SECONDS + 120 ))
+    # herdr already reports idle, so a short quiet window is enough to catch a mid-tool flash.
+    until (( SECONDS > grace )); do transcript_idle "$t" 1 && return 0; done
+    st=$(herdr agent get "$p" 2>/dev/null | jq -r '.result.agent.agent_status // ""')
+    if [ "$st" = idle ] || [ "$st" = done ]; then
+      echo "note: $t shows no finished turn after 120s; herdr says $st, going with that" >&2
+      return 0
+    fi
+  done
+  return 1
+}
+
+# ---- commands -----------------------------------------------------------------
+cmd_latest() { # [name|path] -> live handover for that member (default supervisor), else its newest old-style one
+  local arg="${1:-supervisor}" f live
+  [ -f "$arg" ] && { echo "$arg"; return; }
+  live=$(handover_file "$arg")
+  f=$(ls -t "$live" "$(fleet_dir)/handovers/${arg#"$(project_of)-"}"-*.md 2>/dev/null | head -1)
+  [ -z "$f" ] && [ -z "${1:-}" ] && f=$(ls -t "$(solo_handovers)"/*.md 2>/dev/null | head -1)
+  [ -n "$f" ] || die "no handover found for '$arg' ($live, or $(fleet_dir)/handovers/$arg-*.md)"
+  echo "$f"
+}
+
+cmd_supervisor() { supervisor_agent; }
+
+cmd_handover() { # [name] -> path of the member's live handover file (creates its dir)
+  local name="${1:-${FLEET_NAME:-}}"; [ -n "$name" ] || die "usage: fleet handover <name>"
+  mkdir -p "$(handover_dir)" && handover_file "$name"
+}
+
+cmd_init() {
+  local d; d=$(fleet_dir)
+  mkdir -p "$d"/{members,briefs,handovers,reports}
+  if [ ! -f "$d/board.md" ]; then
+    cat >"$d/board.md" <<EOF
+# Fleet board — $(basename "$(dirname "$(dirname "$d")")")
+
+Owned by the supervisor. Workers do not edit this file.
+
+## Goal
+
+## Decisions
+<!-- date — decision — who decided (user / supervisor) -->
+
+## Tasks
+| id | task | owner | model | status | brief | report |
+|----|------|-------|-------|--------|-------|--------|
+
+## Claims
+<!-- files a worker will write; cleared when its commit is verified -->
+| paths | worker | task | since |
+|-------|--------|------|-------|
+
+## Open questions for the user
+
+## Log
+- $(date '+%Y-%m-%d %H:%M') fleet initialised
+EOF
+  fi
+  local gi; gi="$(dirname "$(dirname "$d")")/.gitignore"
+  if git -C "$(dirname "$d")" rev-parse >/dev/null 2>&1 && ! grep -qs '\.claude/fleet' "$gi"; then
+    echo "note: consider adding '.claude/fleet/' to .gitignore"
+  fi
+  echo "$d"
+}
+
+do_register() { # role name session_id [transcript]
+  local role="$1" name="$2" sid="$3" tr="${4:-}" d; d=$(fleet_dir)
+  cmd_init >/dev/null
+  local backend=none pane=""
+  if [ -n "${HERDR_PANE_ID:-}" ]; then backend=herdr pane=$HERDR_PANE_ID
+  elif [ -n "${WEZTERM_PANE:-}" ]; then backend=wezterm pane=$WEZTERM_PANE
+  elif [ "${TERM_PROGRAM:-}" = ghostty ]; then backend=ghostty; fi
+  [ -n "$tr" ] || tr=$(find_transcript "$sid")
+  mkdir -p "$STATE/sessions"
+  # drop stale markers for this member of this fleet (old session ids from before a /clear)
+  local f; for f in "$STATE"/sessions/*.json; do
+    [ -f "$f" ] || continue
+    [ "$(jq -r '.fleet_dir + "|" + .name' "$f")" = "$d|$name" ] && rm -f "$f"
+  done
+  jq -nc --arg n "$name" --arg r "$role" --arg d "$d" '{name:$n,role:$r,fleet_dir:$d,warned_at:{}}' >"$STATE/sessions/$sid.json"
+  jq -n --arg n "$name" --arg r "$role" --arg b "$backend" --arg p "$pane" --arg s "$sid" \
+        --arg t "$tr" --arg c "$(repo_of "$d")" --arg u "$(date '+%Y-%m-%d %H:%M')" --arg a "${FLEET_AGENT:-}" \
+        '{name:$n,role:$r,backend:$b,pane:$p,session_id:$s,transcript:$t,cwd:$c,updated:$u,agent_name:$a}' >"$d/members/$name.json"
+  [ "$backend" = herdr ] && herdr agent rename "$pane" "$(project_of "$d")/$name" >/dev/null 2>&1
+  echo "registered $role '$name' ($backend${pane:+ $pane}) in $d"
+}
+
+cmd_register() { # role name [agent-name]
+  local role="${1:-${FLEET_ROLE:-}}" name="${2:-${FLEET_NAME:-}}"
+  [ -n "$role" ] && [ -n "$name" ] || die "usage: fleet register <supervisor|worker> <name> [agent-name from ListAgents]"
+  [ -n "${3:-}" ] && FLEET_AGENT="$3"
+  [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || die "CLAUDE_CODE_SESSION_ID not set; run from inside Claude Code"
+  do_register "$role" "$name" "$CLAUDE_CODE_SESSION_ID"
+}
+
+# Claude asks "do you trust this folder?" for a new cwd and for every --add-dir it hasn't seen.
+# A worker can't answer that itself, so spawn pre-accepts it in the profile for the dirs it passes.
+pre_trust() { # dir...
+  local prof="${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/.claude.json}"; prof="${prof:-$HOME/.claude.json}"
+  [ -f "$prof" ] || return 0
+  local keys=() p
+  for p in "$@"; do
+    p=$(realpath "$p" 2>/dev/null || echo "$p")
+    command -v cygpath >/dev/null 2>&1 && p=$(cygpath -m "$p")
+    keys+=("$p")
+  done
+  # Live Claude sessions write this file too; skip the rewrite when there is nothing to add.
+  jq -e '. as $root | all($ARGS.positional[]; $root.projects[.].hasTrustDialogAccepted == true)' \
+    --args "${keys[@]}" < "$prof" >/dev/null 2>&1 && return 0
+  local tmp; tmp=$(mktemp "${prof}.XXXXXX") || return 0
+  if jq --args 'reduce $ARGS.positional[] as $k (.; .projects[$k] = ((.projects[$k] // {}) + {hasTrustDialogAccepted: true}))' \
+      "${keys[@]}" < "$prof" > "$tmp" && [ -s "$tmp" ]; then
+    mv -f "$tmp" "$prof"
+  else
+    rm -f "$tmp"; echo "warning: could not pre-accept folder trust in $prof" >&2
+  fi
+}
+
+cmd_spawn() { # name --brief file [--model m] [--effort e] [--cwd dir] [--backend b]
+  local name="${1:-}"; shift || true
+  local brief="" model="$MODEL" effort="$EFFORT" cwd="$PWD" backend="" mode="$MODE"
+  while [ $# -gt 0 ]; do case "$1" in
+    --brief) brief="$2"; shift 2;; --model) model="$2"; shift 2;; --effort) effort="$2"; shift 2;;
+    --cwd) cwd="$2"; shift 2;; --backend) backend="$2"; shift 2;; --mode) mode="$2"; shift 2;; *) die "unknown flag $1";; esac; done
+  [ -n "$name" ] && [ -f "$brief" ] || die "usage: fleet spawn <name> --brief <file> [--model sonnet|opus[1m]|opus|haiku] [--effort low|medium|high|xhigh|max] [--cwd dir] [--mode auto|acceptEdits|...]"
+  brief=$(abs_path "$brief")
+  [ -n "$backend" ] || backend=$(detect_backend) || exit 1
+  local d; d=$(fleet_dir)
+  local agent; agent=$(agent_of "$name" "$d")
+  [ "$backend" = herdr ] && herdr pane list 2>/dev/null | jq -e --arg a "$agent" \
+    '[.result.panes[].terminal_title_stripped // "" | select(endswith(" " + $a) or . == $a)] | length > 0' >/dev/null \
+    && die "'$agent' is already running in a herdr pane"
+  local prompt="/fleet worker $name $brief"
+  local envs=(FLEET_DIR="$d" FLEET_ROLE=worker FLEET_NAME="$name" FLEET_AGENT="$agent")
+  # Only forward an explicit config dir. Setting it to the ~/.claude default moves
+  # Claude's profile lookup from ~/.claude.json to ~/.claude/.claude.json, so the
+  # worker starts as a fresh, logged-out install.
+  [ -n "${CLAUDE_CONFIG_DIR:-}" ] && envs+=(CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR")
+  # skill + fleet dirs as working dirs, so reading them never trips an "outside working directory" prompt
+  local skill; skill=$(dirname "$(dirname "$(realpath "$(self_path)")")")
+  local cargs=(-n "$agent" --model "$model" --effort "$effort" --permission-mode "$mode" --add-dir "$skill" --add-dir "$CONFIG_DIR/skills/fleet" --add-dir "$d")
+  pre_trust "$cwd" "$skill" "$CONFIG_DIR/skills/fleet" "$d"
+  case "$model" in *haiku*) [ "$mode" = auto ] && echo "warning: auto mode is unavailable on haiku; '$name' will start in manual mode. Use sonnet or opus[1m] for terminal workers." >&2;; esac
+  case "$backend" in
+    herdr)
+      local args=(); for e in "${envs[@]}"; do args+=(--env "$e"); done
+      # open in the caller's workspace, not whichever workspace has focus
+      [ -n "${HERDR_WORKSPACE_ID:-}" ] && args+=(--workspace "$HERDR_WORKSPACE_ID")
+      local pane; pane=$(herdr tab create --cwd "$cwd" --label "$(project_of "$d")/$name" --no-focus "${args[@]}" | jq -r .result.root_pane.pane_id)
+      [ -n "$pane" ] && [ "$pane" != null ] || die "herdr tab create failed"
+      # wait for the shell prompt to draw, otherwise the typed command races shell startup
+      local i; for i in $(seq 1 40); do
+        [ -n "$(herdr pane read "$pane" --source visible 2>/dev/null | tr -d '[:space:]')" ] && break; sleep 0.25; done
+      sleep 1
+      if ! herdr agent start "$name" --kind claude --pane "$pane" --timeout 60000 -- "$prompt" "${cargs[@]}" >/dev/null 2>&1; then
+        if herdr pane read "$pane" --source visible 2>/dev/null | grep -qiE "trust this folder|one you trust"; then
+          die "worker '$name' (pane $pane) is waiting on Claude's folder-trust prompt for $cwd; the pre-accept missed. Read the pane (herdr pane read $pane --source visible) and press the number next to 'Yes' (herdr pane send-keys $pane <n>)"
+        fi
+        die "claude did not start in $pane (check: herdr pane read $pane --source visible)"
+      fi
+      echo "spawned '$name' as $agent on herdr pane $pane (model $model, effort $effort, $mode mode)";;
+    wezterm)
+      local pane; pane=$(wezterm cli spawn --cwd "$cwd" -- env "${envs[@]}" claude "$prompt" "${cargs[@]}") || die "wezterm spawn failed"
+      wezterm cli set-tab-title --pane-id "$pane" "$(project_of "$d")/$name" >/dev/null 2>&1
+      echo "spawned '$name' as $agent on wezterm pane $pane (model $model, effort $effort, $mode mode)";;
+    ghostty)
+      local cmd; cmd="cd $(printf %q "$cwd") && env ${envs[*]} claude $(printf %q "$prompt") $(printf "%q " "${cargs[@]}")"
+      osascript -e 'tell application "Ghostty" to activate' \
+        -e 'tell application "System Events" to keystroke "t" using command down' -e 'delay 0.5' \
+        -e "tell application \"System Events\" to keystroke \"$(printf %s "$cmd" | sed 's/\\/\\\\/g; s/"/\\"/g')\"" \
+        -e 'tell application "System Events" to key code 36' || die "ghostty spawn failed (needs Accessibility permission)"
+      echo "spawned '$name' in a new ghostty tab (model $model, effort $effort). Message it with SendMessage to $agent; ghostty workers can't be reset automatically.";;
+    *) die "unknown backend $backend";;
+  esac
+}
+
+cmd_send() { # name text...
+  local name="$1"; shift; local m; m=$(member "$name")
+  local from=""; [ -n "${FLEET_NAME:-}" ] && from="[fleet $(project_of)/$FLEET_NAME] "
+  [ "$(jq -r .role <<<"$m")" = supervisor ] && die "don't type into the supervisor's pane (the user types there). Use the SendMessage tool to '$(supervisor_agent)'."
+  pane_guard "$m"
+  [[ "$*" == /* ]] || [ -z "$(jq -r '.agent_name // ""' <<<"$m")" ] \
+    || echo "note: $name is $(jq -r .agent_name <<<"$m"); prefer SendMessage for anything but /clear and resume prompts" >&2
+  deliver "$(jq -r .backend <<<"$m")" "$(jq -r .pane <<<"$m")" "$from$*" && echo "sent to $name"
+}
+
+cmd_wait() { local m; m=$(member "$1"); wait_idle "$(jq -r .backend <<<"$m")" "$(jq -r .pane <<<"$m")" "$(member_transcript "$(member_file "$1")")" "${2:-1800}" && echo "$1 idle"; }
+
+cmd_read() { # name [lines]
+  local m b p lines="${2:-60}"
+  m=$(member "$1") || exit 1
+  b=$(jq -r .backend <<<"$m"); p=$(jq -r .pane <<<"$m")
+  case "$b" in
+    herdr) herdr agent read "$p" --lines "$lines" --format text ;;
+    wezterm) wezterm cli get-text --pane-id "$p" | tail -n "$lines" ;;
+    *) die "fleet read works on herdr and wezterm panes only; '$1' runs on $b" ;;
+  esac
+}
+
+cmd_ctx() { # [name|self] | --agent ID | --transcript PATH
+  local t="" any=""
+  case "${1:-self}" in
+    self) t=$(find_transcript "${CLAUDE_CODE_SESSION_ID:?}") ;;
+    --transcript) t="$2" ;;
+    --agent) t=$(find "$CONFIG_DIR/projects" -path "*subagents/agent-$2.jsonl" 2>/dev/null | head -1); any=any ;;
+    *) member "$1" >/dev/null; t=$(member_transcript "$(member_file "$1")") ;;
+  esac
+  local n; n=$(ctx_tokens "$t" $any)
+  echo "$(k "$n") tokens ($(level "$n"); soft $(k "$SOFT"), hard $(k "$HARD"))"
+}
+
+cmd_status() {
+  if [ "${1:-}" = --all ]; then
+    # Native jq on Windows ends lines with \r\n; $(...) drops the \r but read does not.
+    local fd; while IFS= read -r -u 3 fd; do
+      fd=${fd%$'\r'}
+      [ -d "$fd/members" ] || continue
+      echo "== $(project_of "$fd")  ($fd)"; FLEET_DIR="$fd" cmd_status; echo
+    done 3< <(cat "$STATE"/sessions/*.json 2>/dev/null | jq -r .fleet_dir | sort -u); return
+  fi
+  local d; d=$(fleet_dir); [ -d "$d/members" ] || die "no fleet in $(dirname "$d") (run: fleet init)"
+  local fmt='%-20s %-24s %-10s %-8s %-8s %-10s %-6s %s\n'
+  # shellcheck disable=SC2059
+  printf "$fmt" NAME AGENT ROLE BACKEND PANE CTX LANE STATE
+  for f in "$d"/members/*.json; do
+    [ -f "$f" ] || continue
+    local n; n=$(ctx_tokens "$(member_transcript "$f")")
+    # shellcheck disable=SC2059
+    printf "$fmt" "$(jq -r .name "$f")" "$(jq -r '.agent_name // "" | if . == "" then "-" else . end' "$f")" \
+      "$(jq -r .role "$f")" "$(jq -r .backend "$f")" "$(jq -r .pane "$f")" "$(k "$n")/$(level "$n")" "$(fitness "$n")" \
+      "$(member_state "$f")"
+  done
+}
+
+member_state() { # member-file -> herdr agent status, or "waiting" when the last finished turn ends with WAITING:
+  local f="$1" st=""
+  if [ "$(jq -r .backend "$f")" = herdr ]; then
+    st=$(herdr agent get "$(jq -r .pane "$f")" 2>/dev/null | jq -r '.result.agent.agent_status // "gone"')
+  fi
+  [ "$st" != working ] && last_turn_line "$(jq -r .transcript "$f")" | grep -Eq "$WAITING_RE" && st=waiting
+  echo "$st"
+}
+
+last_turn_line() { # transcript -> last non-empty line of the final assistant message; empty while a turn runs
+  [ -f "$1" ] || return 0
+  tail -n 200 "$1" | jq -rRs '[split("\n")[] | fromjson? | select(.type == "assistant")] | last
+      | select(.message.stop_reason? == "end_turn") | .message.content | map(select(.type == "text").text) | join("\n")' \
+    | awk 'NF { line = $0 } END { print line }'
+}
+
+cmd_reset() { # name|self handover
+  local who="$1" ho="$2"; [ -f "$ho" ] || die "handover file not found: $ho"
+  ho=$(abs_path "$ho")
+  local m b p t
+  if [ "$who" = self ]; then
+    [ -n "${HERDR_PANE_ID:-}" ] && b=herdr p=$HERDR_PANE_ID || { [ -n "${WEZTERM_PANE:-}" ] && b=wezterm p=$WEZTERM_PANE; } \
+      || die "self reset needs herdr or wezterm; ask the user to run /clear then: /fleet resume $ho"
+    t=$(find_transcript "${CLAUDE_CODE_SESSION_ID:?}")
+    # Detached: waits for this turn to end, then clears and resumes this very session.
+    nohup "$(self_path)" _reset "$b" "$p" "$t" "$ho" >"$STATE/self-reset-${CLAUDE_CODE_SESSION_ID}.log" 2>&1 &
+    disown
+    echo "self reset scheduled: will /clear and resume from $ho once this turn ends. End your turn now."
+    return
+  fi
+  m=$(member "$who"); b=$(jq -r .backend <<<"$m"); p=$(jq -r .pane <<<"$m"); t=$(member_transcript "$(member_file "$who")")
+  pane_guard "$m"
+  "$(self_path)" _reset "$b" "$p" "$t" "$ho" && echo "reset $who from $ho"
+}
+
+confirm_cleared() { # pane old-session-id -> 0 once herdr reports a new session (a fresh, near-empty context)
+  [ -n "$2" ] || { echo "note: herdr reports no session id for $1; /clear unconfirmed" >&2; return 0; }
+  local i; for i in $(seq 1 120); do
+    [ "$(agent_session "$1")" != "$2" ] && return 0
+    sleep 0.25
+  done
+  return 1
+}
+
+prompt_until_working() { # pane text -> submit until the agent is seen working; 3 tries a minute apart
+  local i; for i in 1 2 3; do
+    herdr agent prompt "$1" "$2" --wait --until working --timeout 30000 >/dev/null 2>&1 && return 0
+    [ "$(herdr agent get "$1" 2>/dev/null | jq -r '.result.agent.agent_status // ""')" = working ] && return 0
+    [ "$i" = 3 ] || sleep 60
+  done
+  die "prompt not picked up on $1 after 3 tries: $2"
+}
+
+cmd__reset() { # backend pane transcript handover (internal)
+  local b="$1" p="$2" t="$3" ho="$4" before=""
+  mkdir -p "$STATE"
+  wait_idle "$b" "$p" "$t" 3600 || die "target never went idle"
+  [ "$b" = herdr ] && before=$(agent_session "$p")
+  deliver "$b" "$p" "/clear"
+  # wezterm can't report the new session, so give /clear a fixed moment to finish.
+  [ "$b" = herdr ] || { sleep 4; deliver "$b" "$p" "/fleet resume $ho"; return; }
+  confirm_cleared "$p" "$before" || die "/clear not confirmed on $p (session still $before)"
+  prompt_until_working "$p" "/fleet resume $ho"
+}
+
+cmd_close() {
+  local m p; m=$(member "$1"); p=$(jq -r .pane <<<"$m")
+  case "$(jq -r .backend <<<"$m")" in
+    herdr) herdr pane get "$p" >/dev/null 2>&1 && { pane_guard "$m"; herdr pane close "$p" >/dev/null; } ;;
+    wezterm) wezterm cli kill-pane --pane-id "$(jq -r .pane <<<"$m")" ;;
+  esac
+  rm -f "$(member_file "$1")"; echo "closed $1"
+}
+
+# ---- watcher status: the watcher is its own project, run by a logon task ----
+WATCHER_DIR="${FLEET_WATCHER_DIR:-$HOME/.claude/fleet-watcher}"  # junction to D:\per-project\fleet-watcher
+cmd_watch() {
+  local p
+  if p=$(cat "$WATCHER_DIR/watch.pid" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+    echo "watcher running (pid $p), log $WATCHER_DIR/watch.log"
+  else echo "watcher not running; start it with: powershell -c \"Start-ScheduledTask 'Claude Fleet Watcher'\""; fi
+}
+
+# ---- hook: context meter (wired into settings.json; no-op outside a fleet) ----
+solo_handovers() { winpath "$HOME/.claude/handovers"; }
+
+hook_field() { jq -r ".$1 // empty" <<<"$2"; }  # field input
+hook_str() { # field input -> sets HS to a top-level string field, without starting a process
+  # The hook runs on every tool call and each process start costs ~0.1 s on Windows; $(...) is one
+  # too, hence the HS global. Claude Code puts these fields before tool_input, and inside a JSON
+  # string a quote is escaped, so text that merely mentions "session_id" cannot match the key.
+  local re='"'"$1"'"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)"' v
+  HS=""
+  [[ $2 =~ $re ]] || return 0
+  v=${BASH_REMATCH[1]}; v=${v//\\\\/$'\x01'}
+  if [[ $v == *\\* ]]; then HS=$(hook_field "$1" "$2"); return 0; fi  # \u, \", \/: let jq decode
+  HS=${v//$'\x01'/\\}
+}
+limits() { echo "soft $(k "$SOFT"), hard $(k "$HARD")"; }
+upper() { echo "$1" | tr a-z A-Z; }
+
+emit_context() { # ev message
+  local hev; [ "$1" = prompt ] && hev=UserPromptSubmit || hev=PostToolUse
+  jq -nc --arg e "$hev" --arg m "$2" '{hookSpecificOutput:{hookEventName:$e,additionalContext:$m}}'
+}
+
+auto_register() { # input sid marker
+  [ -f "$3" ] && return 0
+  [ -n "${FLEET_ROLE:-}" ] && [ -n "${FLEET_NAME:-}" ] && [ -n "${FLEET_DIR:-}" ] || return 0
+  hook_str agent_id "$1"; [ -z "$HS" ] || return 0
+  hook_str transcript_path "$1"
+  do_register "$FLEET_ROLE" "$FLEET_NAME" "$2" "$HS" >/dev/null 2>&1
+}
+
+hook_tokens() { # input -> "<key> <tokens>", key is main or a_<agent id>
+  local tp aid t
+  hook_str transcript_path "$1"; tp=$HS; hook_str agent_id "$1"; aid=$HS
+  [ -n "$aid" ] || { echo "main $(ctx_tokens "$tp")"; return; }
+  hook_str agent_transcript_path "$1"; t=$HS
+  [ -f "$t" ] || t="${tp%.jsonl}/subagents/agent-$aid.jsonl"
+  echo "a_$aid $(ctx_tokens "$t" any)"
+}
+
+fleet_message() { # role name tokens fleet_dir
+  local at="context is $(k "$3") tokens ($(limits))." ho; ho=$(handover_file "$2" "$4")
+  case "$1" in
+    supervisor) echo "Supervisor $at Follow the fleet handover protocol: tell the user, bring the board up to date, overwrite your handover $ho, commit it by explicit path if it is in git, then end your turn with the last line 'HANDOVER READY $ho'. The fleet watcher then /clears and resumes you. This replaces any older instruction to ask the user to /clear: don't ask them, the line is the only signal the watcher sees. Only if 'fleet watch' says it is not running, ask the user to run /clear and then /fleet resume $ho instead. Never /clear yourself.";;
+    worker) echo "Worker '$2' $at Take no new work. At a clean seam overwrite your handover $ho, commit your lane and the handover by explicit pathspec, SendMessage $(supervisor_agent "$4") 'AT A SEAM ~$(k "$3") — handover $ho (<sha>)', then stop and wait. Never /clear yourself.";;
+    subagent) echo "Your $at Stop at a safe point, write a handover to $(handover_dir "$4")/$(project_of "$4")-<your-worker-name>.md, and return 'HANDOVER READY <path>' plus a short status as your final message.";;
+  esac
+}
+
+fleet_block() { # input role fleet_dir message
+  local tool path cmd fd hd chained='[;&|`<>]|\$\(|'$'\n'
+  local fs='[/\\]skills[/\\]fleet[/\\]scripts[/\\]fleet'
+  local fleetcmd='^(bash )?(fleet|[^" ]*'"$fs"'|"[^"]*'"$fs"'")( |$)'
+  tool=$(hook_field tool_name "$1"); path=$(hook_field tool_input.file_path "$1"); cmd=$(hook_field tool_input.command "$1")
+  case "$tool" in Read|Grep|Glob|TaskStop|AskUserQuestion) return 0;; esac
+  if [ -n "$path" ] && [[ "$path" != *..* ]]; then
+    # Windows hook input has C:\... paths while the fleet dir may be /c/... or C:/...; compare one form, ignoring case.
+    path=$(winpath "${path//\\//}"); fd=$(winpath "$3"); hd=$(winpath "$(handover_dir "$3")")
+    shopt -s nocasematch
+    if [[ "$path" == "$fd/"* || "$path" == "$hd/"* ]]; then shopt -u nocasematch; return 0; fi
+    shopt -u nocasematch
+  fi
+  if [ -n "$cmd" ] && ! [[ "$cmd" =~ $chained ]]; then
+    [[ "$cmd" =~ $fleetcmd ]] && return 0
+    [[ "$cmd" =~ ^git\ (status|diff|log|add|commit)(\ |$) ]] && return 0
+  fi
+  case "$tool" in ListAgents|ToolSearch) return 0;; esac
+  [ "$tool" = SendMessage ] && [ "$2" != supervisor ] && return 0
+  jq -nc --arg r "HARD CONTEXT LIMIT. $4 Only handover writes, reads and fleet commands are allowed now." \
+    '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
+}
+
+hook_fleet() { # ev input marker
+  local in="$2" marker="$3" key n lv role name d msg last
+  read -r key n <<<"$(hook_tokens "$in")"
+  [ "$n" -lt "$SOFT" ] && return 0
+  lv=$(level "$n")
+  role=$(jq -r .role "$marker"); name=$(jq -r .name "$marker"); d=$(jq -r .fleet_dir "$marker")
+  [ "$key" = main ] || role=subagent
+  msg=$(fleet_message "$role" "$name" "$n" "$d")
+  if [ "$1" = pre ]; then
+    [ "$lv" = hard ] && fleet_block "$in" "$role" "$d" "$msg"
+    return 0
+  fi
+  last=$(jq -r --arg k "$key" '.warned_at[$k] // 0' "$marker")
+  [ "$lv" = hard ] || [ $(( n - last )) -ge "$WARN_STEP" ] || return 0
+  jq --arg k "$key" --argjson n "$n" '.warned_at[$k]=$n' "$marker" >"$marker.tmp" && mv "$marker.tmp" "$marker"
+  emit_context "$1" "[fleet] $(upper "$lv") CONTEXT: $msg"
+}
+
+hook_solo() { # ev input sid -- warn only, never block
+  [ "$1" = pre ] && return 0
+  hook_str agent_id "$2"; [ -z "$HS" ] || return 0
+  local file="$STATE/solo/$3" n lv last=0
+  hook_str transcript_path "$2"
+  n=$(ctx_tokens "$HS"); [ "$n" -lt "$SOFT" ] && return 0
+  lv=$(level "$n")
+  [ -f "$file" ] && last=$(cat "$file")
+  [ $(( n - last )) -ge "$WARN_STEP" ] || return 0
+  mkdir -p "$STATE/solo" && echo "$n" >"$file"
+  find "$STATE/solo" -type f -mtime +7 -delete 2>/dev/null
+  emit_context "$1" "[context] $(upper "$lv") CONTEXT: context is $(k "$n") tokens ($(limits)). At a safe stopping point, write a handover to $(solo_handovers)/<yyyymmdd>-<topic>.md (goal, done, next steps, gotchas), then tell the user to /clear and resume from it."
+}
+
+cmd_hook() { # pre|post|prompt
+  local ev="$1" in="" sid marker
+  IFS= read -r -d '' in || true
+  hook_str session_id "$in"; sid=$HS
+  [ -n "$sid" ] || return 0
+  marker="$STATE/sessions/$sid.json"
+  auto_register "$in" "$sid" "$marker"
+  if [ -f "$marker" ]; then hook_fleet "$ev" "$in" "$marker"; else hook_solo "$ev" "$in" "$sid"; fi
+}
+
+usage() {
+  cat <<EOF
+fleet — supervisor/worker helper (state: $STATE, board: <repo>/.claude/fleet)
+  init                                   create .claude/fleet/{board.md,briefs,handovers,reports,members}
+  register <supervisor|worker> <name> [agent]   register the current Claude session (agent: its ListAgents name)
+  spawn <name> --brief F [--model M, default sonnet] [--effort E, default medium] [--cwd D] [--mode M] [--backend herdr|wezterm|ghostty]
+                                         starts 'claude -n <project>-<name>' (defaults overridable: FLEET_MODEL, FLEET_EFFORT, FLEET_PERMISSION_MODE)
+  send <name> <text>                     type into a member's pane: /clear and resume prompts, or backends without names.
+                                         Everything else goes by SendMessage to the agent name; never to the supervisor
+  supervisor                             the supervisor's SendMessage name (from its registration; re-check after /clear)
+  handover [name]                        path of the member's live handover (FLEET_HANDOVER_DIR, else docs/handovers in git)
+  wait <name> [timeout_s]                block until the member is idle
+  read <name> [lines]                    show the member's recent terminal output
+  ctx [self|<name>|--agent ID|--transcript P]   tokens in context
+  status [--all]                         members with agent name, context, lane fitness, state (--all: every project)
+  latest [name|path]                     the member's live handover, else its newest old-style one (default supervisor)
+  reset <name> <handover>                wait idle, /clear, confirm the new session, prompt '/fleet resume <handover>'
+                                         (the supervisor never resets itself: it ends its turn with 'HANDOVER READY <path>')
+  close <name>                           close the member's pane (after checking its title and cwd)
+  watch                                  is the fleet watcher running? It restarts any supervisor whose finished turn
+                                         ends with 'HANDOVER READY <path>'. Logon task 'Claude Fleet Watcher', log $WATCHER_DIR/watch.log
+Limits: soft $(k "$SOFT"), hard $(k "$HARD") (FLEET_CTX_SOFT / FLEET_CTX_HARD or ~/.config/claude-fleet/config)
+Lane fitness: lane < $(k "$FIT") (FLEET_CTX_FIT), small < $(k $(( SOFT - 30000 ))), else reset first
+EOF
+}
+
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0  # sourced by the fleet watcher: functions only
+c="${1:-help}"; shift || true
+case "$c" in
+  init|register|spawn|send|wait|read|ctx|status|reset|close|latest|handover|supervisor|watch) "cmd_$c" "$@" ;;
+  _reset) cmd__reset "$@" ;;
+  hook) cmd_hook "$@" || true ;;  # a hook must never break the session
+  help|-h|--help) usage ;;
+  *) usage; exit 1 ;;
+esac
