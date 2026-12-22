@@ -4,7 +4,7 @@ started: 2026-12-22
 updated: 2026-12-22
 backlog:
 issue: 1
-status: ideate
+status: brainstorm
 ---
 
 # webhook-ingestion-design
