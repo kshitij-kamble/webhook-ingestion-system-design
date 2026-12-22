@@ -2,6 +2,7 @@
 
 Newest first. One line per event. Not for commits — see `git log`.
 
+- 2026-12-22 — Arc webhook-ingestion-design: load test run on the laptop, results in DESIGN.md section 11; archiver memory capped
 - 2026-12-22 — Arc webhook-ingestion-design: remaining components built; failure tests T1-T11 pass, load test still to run
 - 2026-12-22 — Arc webhook-ingestion-design: align passed; core pipeline built, tests pass
 - 2026-12-22 — Arc webhook-ingestion-design: prep written, first draft of docs/DESIGN.md

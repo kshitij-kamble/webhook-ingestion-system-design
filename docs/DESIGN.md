@@ -5,8 +5,8 @@ A design for receiving 1 TB of webhooks a day from third-party providers.
 - **No accepted event is lost**, even while databases or downstream services are down.
 - **A repeated delivery has no second effect.**
 
-_Status: first draft, 2026-12-22. Sizes marked [estimate] are arithmetic or
-judgement. Nothing here has been measured yet; section 11 will hold the results._
+_Status: draft with first measurements, 2026-12-22. Sizes marked [estimate] are
+arithmetic or judgement. Section 11 holds what was measured, and its limits._
 
 ## 1. The design in one page
 
@@ -158,9 +158,10 @@ remove that.
 
 ### Keeping 1.4 billion IDs
 
-IDs are stored as 16 bytes, without payloads. At about 100 bytes per row with
-its index, that is 140 GB for each consumer, of which about 56 GB is index
-[estimate]. The index should fit in memory.
+IDs are stored as 16 bytes, without payloads. A row with its index took about 125
+bytes in the load test. For 1.4 billion rows that is about 175 GB for each
+consumer, of which about 90 GB is index [estimate, scaled up from 151,000 rows].
+The index should fit in memory.
 
 The table is split by day, and a day expires by dropping its partition. Deleting
 200 million rows a day would instead cause constant cleanup work. PostgreSQL
@@ -249,7 +250,7 @@ zones, because this is the one place where an outage can lose events.
 ## 6. Recovering from a backlog
 
 A 6-hour consumer outage at the average rate leaves 50 million events (250 GB).
-If workers can process 10,000 events/s [estimate] while 2,315/s keep arriving, the
+If workers can process 10,000 events/s [estimate; see section 11] while 2,315/s keep arriving, the
 backlog clears in about 1.8 hours. If the whole outage happened at peak rate, it
 would be 250 million events and 9 hours.
 
@@ -265,12 +266,12 @@ the archive.
 | Store | Holds | Size |
 |---|---|---|
 | Log | 72 h, 3 copies | 9 TB, so 3 TB on each of 3 brokers; provision 6 TB NVMe each |
-| Inbox | 7 days of IDs | 140 GB per consumer [estimate] |
+| Inbox | 7 days of IDs | 175 GB per consumer [estimate] |
 | Raw archive | 30 days, before compression | 30 TB |
 
 - **Brokers:** each writes up to 57.9 MB/s at peak. Three consumers read about 174 MB/s in total. Every write is flushed, so disk latency matters more than bandwidth.
-- **PostgreSQL:** batches of 500 events turn 11,574 events/s into about 23 commits/s per consumer. Row inserts and index lookups are the real limit, to be measured.
-- **Archive:** one object per partition for each 64 MB or 5 minutes, deleted by a lifecycle rule after 30 days.
+- **PostgreSQL:** batches of 500 events turn 11,574 events/s into about 23 commits/s per consumer. Row inserts and index lookups are the real limit. They have been measured only on a small inbox (section 11).
+- **Archive:** one object per partition for each 64 MB or 5 minutes, deleted by a lifecycle rule after 30 days. An archiver holds these in memory, and 48 partitions could add up to 3 GB, so past a total of 256 MB it writes the larger ones early.
 
 **Replaying from the archive has a limit.** IDs are kept for 7 days, but raw events
 for 30. Replaying an event older than its ID would apply it again. The replay
@@ -322,9 +323,44 @@ implementation does not include them.
 
 ## 11. Evidence
 
-To be filled in with measured results from the reference implementation: crash
-tests, outage tests and a laptop load test. A laptop cannot prove 1 TB a day. It
-can prove correctness under failure and give a per-core rate to extrapolate from.
+Measured on 2026-12-22 with the reference implementation. A laptop cannot prove
+1 TB a day. It can test correctness under failure and give a rate per core.
+
+### Correctness under failure
+
+Real processes and containers were killed while signed webhooks kept arriving.
+About 10% of requests were deliberate repeats. "Accepted" counts distinct events
+that got a 202.
+
+| What was killed | Accepted | Lost | Applied twice |
+|---|---|---|---|
+| Intake, twice | 8,982 | 0 | 0 |
+| Workers, twice | 28,788 | 0 | 0 |
+| PostgreSQL | 58,564 | 0 | 0 |
+| Two of three log brokers | 68,254 | 0 | 0 |
+| Nothing (load test) | 121,087 | 0 | 0 |
+
+While PostgreSQL or the brokers were down, every request still got a 202.
+
+### Speed
+
+One intake process, one worker process, three brokers, PostgreSQL and the load
+generator shared one laptop (8-core i7-10870H, 8 GB of memory, one disk). Events
+were 5 KB. Each load phase ran for 15 seconds, once.
+
+| Phase | Requests in flight | Events/s | p50 | p99 |
+|---|---|---|---|---|
+| Intake only | 16 | 781 | 20 ms | 23 ms |
+| Intake only | 64 | 4,723 | 13 ms | 24 ms |
+| Intake and worker together | 64 | 2,980 | 21 ms | 35 ms |
+| Worker clearing a backlog of 122,104 | – | 13,119 | – | – |
+
+- **Intake:** 4,723 events/s used 1.38 cores, so the peak of 11,574/s needs about 3.4 cores before any spare [estimate].
+- **Worker:** the drain rate is above the 10,000/s assumed in section 6. But the inbox held at most 151,000 IDs, not 1.4 billion, and the demo effect is one small insert. A full-size inbox must be tested before relying on this rate.
+- **Both together:** the whole pipeline kept up at 2,980 events/s, above the 2,315/s average, and the worker was not behind at the end.
+
+Not tested: a full-size inbox, brokers on separate machines, runs of hours, and an
+outage longer than a few minutes.
 
 ## 12. Known limits
 

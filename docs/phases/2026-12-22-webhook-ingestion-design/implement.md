@@ -11,7 +11,7 @@ local stack.
 
 ## Test status
 
-All of T1–T11 pass. T12 (load test) has no result: Windows stopped uncleanly during its first run, cause unknown. There is no performance number yet.
+All of T1–T12 pass. The T12 numbers and their limits are in DESIGN.md section 11. Its first run was cut off by a Windows crash (stop code 0x9F, a driver fault this laptop also had before the test); the second run completed.
 
 | Test | Where | Last result, 2026-12-22 |
 |---|---|---|
@@ -20,10 +20,12 @@ All of T1–T11 pass. T12 (load test) has no result: Windows stopped uncleanly d
 | T6 PostgreSQL killed | `test/failure` | 58,564 accepted, only 202s, 0 missing, 0 twice |
 | T7 two of three brokers killed | `test/failure` | 68,254 accepted, only 202s, 0 missing, 0 twice |
 | T3, T4, T5, T8, T9, T11, archiver | `test/integration` | pass |
-| T10 | `test/unit` | pass |
+| T10, archiver memory limit | `test/unit` | pass |
+| T12 load test | `src/demo/load.ts` | 121,087 accepted, 0 missing, 0 twice |
+| Every `npm run` entry point started by hand | – | works, including replay of a dead event |
 
 "Accepted" counts distinct events that got a 202. About 10% of requests were
-deliberate repeats. Run time was shared with other tests, so these are not speeds.
+deliberate repeats. Run time was shared with other tests, so these are not speeds. T12 ran alone.
 
 ## Found while building
 
@@ -32,6 +34,8 @@ deliberate repeats. Run time was shared with other tests, so these are not speed
 - A broker error during a rebalance ended the worker process. It now waits and tries again.
 - The breaker needs 20 results, so the first few failures of an outage go to retry. T8 first claimed none would; the test and DESIGN.md now state the real behaviour.
 - Two brokers restarted together swapped IP addresses in Docker, and the cluster never regained a majority. This belongs to the demo network, not the design. `compose.yaml` now gives brokers fixed addresses.
+- The archiver could hold up to 3 GB in memory (64 MB for each of 48 partitions). It now has a total limit of 256 MB of event bodies; its process peaked at 817 MB while clearing a backlog.
+- An inbox row with its index takes about 125 bytes, not the 100 first estimated.
 - Expiry compares positions with the end of the log instead of using append times. It is simpler and also covers idle partitions.
 
 ## Not built

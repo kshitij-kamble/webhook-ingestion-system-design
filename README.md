@@ -5,9 +5,8 @@ A portfolio-grade system design for ingesting 1 TB of webhooks a day: ignore dup
 ## Status
 
 The [design document](docs/DESIGN.md) is a draft, and the reference implementation runs
-locally. Its correctness and failure tests pass; the load test has no result yet.
-See [the test results](docs/phases/2026-12-22-webhook-ingestion-design/implement.md)
-and [the decision records](docs/adr/).
+locally. Its correctness and failure tests pass; a first load test
+has run on a laptop. See [the evidence](docs/DESIGN.md#11-evidence) and [the decision records](docs/adr/).
 
 ## Goals
 

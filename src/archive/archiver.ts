@@ -21,6 +21,8 @@ interface Chunk {
 export interface ArchiveOptions {
   maxBytes?: number;
   maxAgeMs?: number;
+  /** Body bytes held in memory over all partitions. Past this, objects are stored early. */
+  maxTotalBytes?: number;
 }
 
 const digits = (n: number): string => String(n).padStart(15, '0');
@@ -28,7 +30,7 @@ const folder = (topic: string, partition: number): string => `archive/${topic}/$
 
 /**
  * Copies the log to object storage, one object per partition for each 64 MB or 5
- * minutes. The position moves only after the object is stored, so a crash can
+ * minutes, or sooner if memory is short. The position moves only after the object is stored, so a crash can
  * repeat records but never skip them. Readers drop repeats by offset.
  */
 export function archiveProcessor(
@@ -36,7 +38,7 @@ export function archiveProcessor(
   consumer: string,
   topic: string,
   objects: ObjectStore,
-  { maxBytes = 64_000_000, maxAgeMs = 300_000 }: ArchiveOptions = {},
+  { maxBytes = 64_000_000, maxAgeMs = 300_000, maxTotalBytes = 256_000_000 }: ArchiveOptions = {},
 ): Processor {
   const chunks = new Map<number, Chunk>();
 
@@ -62,7 +64,10 @@ export function archiveProcessor(
       chunks.set(partition, chunk);
       chunk.records.push(...records);
       chunk.bytes += records.reduce((sum, r) => sum + r.event.body.length, 0);
-      if (chunk.bytes < maxBytes) return;
+      const total = [...chunks.values()].reduce((sum, c) => sum + c.bytes, 0);
+      // When memory is short, chunks of at least average size go first, to avoid tiny objects.
+      const early = total >= maxTotalBytes && chunk.bytes >= total / chunks.size;
+      if (chunk.bytes < maxBytes && !early) return;
       chunks.delete(partition);
       await store(partition, chunk);
     },
