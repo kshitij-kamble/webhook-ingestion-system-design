@@ -14,6 +14,7 @@ _Empty._
 
 ## Recent decisions
 
+- [0005. Use Redpanda as the replicated log](adr/0005-redpanda-as-the-log.md) — accepted
 - [0004. Do not guarantee event order](adr/0004-no-ordering-guarantee.md) — accepted
 - [0003. Spill to object storage when the log is unavailable](adr/0003-spill-to-object-storage.md) — accepted
 - [0002. Deduplicate in the same transaction as the effect](adr/0002-transactional-inbox-deduplication.md) — accepted
@@ -21,6 +22,7 @@ _Empty._
 
 ## Recent activity
 
+- 2026-12-22 — ADR 0005 accepted: Use Redpanda as the replicated log
 - 2026-12-22 — ADRs 0001-0004 accepted: replicated log, transactional inbox, spill to object storage, no ordering
 - 2026-12-22 — Arc webhook-ingestion-design started (#1)
 - 2026-12-22 — Project bootstrapped from claude-project-starter

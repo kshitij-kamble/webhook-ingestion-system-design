@@ -115,7 +115,9 @@ Chosen by the user on 2026-12-22:
 - **Spill to object storage** when the log is unavailable ([ADR 0003](../../adr/0003-spill-to-object-storage.md)).
 - **No ordering guarantee** ([ADR 0004](../../adr/0004-no-ordering-guarantee.md)).
 
-Left for prep: log product, raw archive retention, ID expiry scheme, event identity for providers that send no ID, retry schedule.
+The log product was then chosen: Redpanda ([ADR 0005](../../adr/0005-redpanda-as-the-log.md)).
+
+Left for prep: raw archive retention, ID expiry scheme, event identity for providers that send no ID, retry schedule.
 
 ## Sources
 

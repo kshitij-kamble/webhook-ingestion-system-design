@@ -2,7 +2,7 @@
 
 A portfolio-grade system design for ingesting 1 TB of webhooks a day: ignore duplicate deliveries so no event takes effect twice, and keep every accepted event safe even when downstream services crash. A small reference implementation proves the key ideas on a laptop.
 
-**Stack: TypeScript on Node.js, cloud-neutral, local demo in Docker; framework, queue and database not chosen yet.** Record each hard-to-reverse stack choice as an ADR
+**Stack: TypeScript on Node.js, cloud-neutral, local demo in Docker; Redpanda (log), PostgreSQL (inbox and effects), S3-compatible object storage (archive and spill); framework not chosen yet.** Record each hard-to-reverse stack choice as an ADR
 (`/decision new`) before building on it, then fill in *Commands* below.
 
 ## Start of session

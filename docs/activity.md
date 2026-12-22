@@ -2,6 +2,7 @@
 
 Newest first. One line per event. Not for commits — see `git log`.
 
+- 2026-12-22 — ADR 0005 accepted: Use Redpanda as the replicated log
 - 2026-12-22 — ADRs 0001-0004 accepted: replicated log, transactional inbox, spill to object storage, no ordering
 - 2026-12-22 — Arc webhook-ingestion-design started (#1)
 - 2026-12-22 — Project bootstrapped from claude-project-starter
