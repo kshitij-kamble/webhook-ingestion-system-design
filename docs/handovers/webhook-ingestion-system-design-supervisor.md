@@ -2,7 +2,7 @@
 Role: supervisor
 Agent: check ListAgents; re-register after /clear
 Fleet dir: D:/Projects-2026/webhook-ingestion-system-design/.claude/fleet
-Written: 2026-12-22 22:20, context about 158k
+Written: 2026-12-22 22:25, context about 170k
 
 ## Goal
 Design a system that ingests 1 TB of webhooks a day: ignore duplicate deliveries, lose no accepted event even when downstream crashes.
@@ -16,24 +16,28 @@ Deadline: morning of 2026-12-25. A review meeting then walks through the AI hist
 - `scripts/export-chat.ts` written and a draft page built.
 
 ## State
-- Branch `kshitij/docs/webhook-ingestion-design`, issue #1, arc phase reconcile. No pull request.
+- PR #2 is open to main from `kshitij/docs/webhook-ingestion-design`; it closes issue #1. Arc phase reconcile.
+- The user approved DESIGN.md and the draft chat page. `docs/chat-history.html` is committed (766fd76); it ends shortly before the PR was opened.
 - The load test (T12) ran before the event type was added and was not repeated.
 - Stack stopped, volumes kept. Docker Desktop is running. No workers. The fleet watcher is not running, so the user must type /clear.
+
 
 ## In progress
 Nothing half-done.
 
 ## Uncommitted
-`scripts/export-chat.ts`, `docs/phases/2026-12-22-webhook-ingestion-design/{index,reconcile}.md`, `package.json` (lint covers scripts), `tsconfig.json` (typecheck covers scripts), `docs/STATE.md`, `docs/activity.md`. The user was asked about committing and pushing these; check their answer.
+None.
+
 
 ## Held files
 None.
 
 ## Next steps
-1. Act on the user's answer about committing and pushing.
-2. Take the user's comments on DESIGN.md and on the draft chat page.
-3. Add the punted items in reconcile.md to the backlog, once the user confirms (this creates public GitHub issues).
-4. Last of all: rebuild the page into `docs/chat-history.html`, check it for leaks, show the user, commit and push with their OK, link it from README.md, then the pull request (`Closes #1`) and arc status `done`.
+1. The user merges PR #2. Do not merge it for them unless asked.
+2. If more is discussed before submission, rebuild `docs/chat-history.html`, check it for leaks, and push with the user’s OK.
+3. Add the punted items in reconcile.md to the backlog once the user confirms (creates public GitHub issues), then set the arc to `done`.
+4. Offer practice questions for the review meeting.
+
 
 ## Export
 - Command: `node scripts/export-chat.ts <sessions dir> .claude/fleet/redactions.txt <output>`. Sessions dir: `~/.claude/projects/D--Projects-2026-webhook-ingestion-system-design`.
@@ -47,11 +51,10 @@ See docs/adr/0001-0006, prep.md, implement.md, reconcile.md and the board. Also:
 - Commit only when the user asks. Do not push without asking.
 
 ## Open questions (all for the user)
-- Commit and push the files above?
-- Any changes to DESIGN.md or the draft page?
 - Add the punted items to the backlog as public issues?
-- Where to back up the raw chat files? They exist only on this laptop.
 - Delete the starter leftovers `.claude/skills/setup/` and `extras/fleet/`?
+- The user said ok to backing up the raw chat files; not confirmed as done.
+
 
 ## Gotchas
 - The laptop shuts down uncleanly now and then. Save output to disk. It has 8 GB of memory: check free memory before heavy runs. Docker does not start by itself after a reboot.
