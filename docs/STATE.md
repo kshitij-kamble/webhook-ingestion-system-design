@@ -6,7 +6,7 @@
 
 | Topic | Phase | Updated | Backlog |
 |---|---|---|---|
-| [webhook-ingestion-design](phases/2026-12-22-webhook-ingestion-design/index.md) | brainstorm | 2026-12-22 |  |
+| [webhook-ingestion-design](phases/2026-12-22-webhook-ingestion-design/index.md) | prep | 2026-12-22 |  |
 
 ## Backlog
 
@@ -14,14 +14,16 @@ _Empty._
 
 ## Recent decisions
 
+- [0006. Expire event IDs by dropping daily partitions](adr/0006-daily-partitions-for-event-ids.md) — accepted
 - [0005. Use Redpanda as the replicated log](adr/0005-redpanda-as-the-log.md) — accepted
 - [0004. Do not guarantee event order](adr/0004-no-ordering-guarantee.md) — accepted
 - [0003. Spill to object storage when the log is unavailable](adr/0003-spill-to-object-storage.md) — accepted
 - [0002. Deduplicate in the same transaction as the effect](adr/0002-transactional-inbox-deduplication.md) — accepted
-- [0001. Acknowledge after writing to a replicated log](adr/0001-replicated-log-as-event-store.md) — accepted
 
 ## Recent activity
 
+- 2026-12-22 — Arc webhook-ingestion-design: prep written, first draft of docs/DESIGN.md
+- 2026-12-22 — ADR 0006 accepted: Expire event IDs by dropping daily partitions
 - 2026-12-22 — ADR 0005 accepted: Use Redpanda as the replicated log
 - 2026-12-22 — ADRs 0001-0004 accepted: replicated log, transactional inbox, spill to object storage, no ordering
 - 2026-12-22 — Arc webhook-ingestion-design started (#1)

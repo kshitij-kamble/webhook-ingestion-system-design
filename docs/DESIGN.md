@@ -1,0 +1,335 @@
+# Webhook ingestion at 1 TB a day
+
+A design for receiving 1 TB of webhooks a day from third-party providers.
+
+- **No accepted event is lost**, even while databases or downstream services are down.
+- **A repeated delivery has no second effect.**
+
+_Status: first draft, 2026-12-22. Sizes marked [estimate] are arithmetic or
+judgement. Nothing here has been measured yet; section 11 will hold the results._
+
+## 1. The design in one page
+
+```mermaid
+flowchart LR
+  P[Providers] -->|HTTPS| I[Intake<br/>stateless]
+  I -->|normal path| L[(Redpanda log<br/>3 replicas, 72 h)]
+  I -.->|log unavailable| S[(Object storage<br/>spill)]
+  S -.->|re-feed| L
+  L --> W[Workers]
+  L --> X[External workers]
+  L --> A[Archiver]
+  W -->|one transaction:<br/>effect + event ID + offset| D[(PostgreSQL)]
+  X -->|idempotency key| T[Downstream services]
+  X --> D
+  D <--> R[Retry worker]
+  A --> O[(Object storage<br/>raw archive, 30 days)]
+```
+
+1. **Intake** checks the signature, writes the event to a replicated log, and only then returns a 2xx. It calls no database and no downstream service.
+2. **Workers** read the log. The event's effect, its ID and the log position are saved in one database transaction, so a crash can never separate them.
+3. **If something downstream fails**, the log holds the backlog until it recovers. If the log itself fails, intake writes to object storage instead.
+
+Two limits apply to the promise:
+
+- **One effect, not one attempt.** A worker may run an event twice, but only one run can commit. For a call to an outside service, this holds only if that service honours an idempotency key.
+- **Only accepted events are protected.** An event that never reached us, because intake was down, must be sent again by the provider.
+
+## 2. Load
+
+Assumed: 5 KB average event, peak at 5 times the average, duplicates recognised for 7 days. Units are decimal.
+
+| Quantity | Value |
+|---|---|
+| Events per day | 200 million |
+| Average rate | 2,315/s, 11.6 MB/s |
+| Peak rate | 11,574/s, 57.9 MB/s |
+| Event IDs in the 7-day window | 1.4 billion |
+
+The byte rate is modest. The harder problems are the ID lookups and staying
+correct through crashes.
+
+## 3. Accepting an event
+
+```mermaid
+sequenceDiagram
+  participant P as Provider
+  participant I as Intake
+  participant L as Log
+  participant S as Object storage
+  P->>I: POST /webhooks/{source}
+  I->>I: check size, signature, timestamp
+  I->>L: append (wait for majority + fsync)
+  alt log confirms within 3 s
+    L-->>I: confirmed
+  else no confirmation
+    I->>S: write to spill (within 3 s)
+    S-->>I: stored
+  end
+  I-->>P: 202
+```
+
+**The 2xx means the event is on disk.** With `acks=all`, Redpanda confirms after
+a majority of replicas have written the event and flushed it. With 3 replicas in
+separate zones, losing any one machine or zone loses nothing.
+
+| Response | When |
+|---|---|
+| 202 | Stored in the log or the spill store |
+| 401 | Signature missing, wrong or too old |
+| 404 | Unknown source |
+| 413 | Body over 25 MB, GitHub's own payload limit |
+| 503 | Neither store confirmed, or intake is overloaded |
+
+The two 3-second limits fit inside GitHub's 10-second response limit.
+
+**Duplicates are not checked here.** Recording an ID before the event is safely
+stored would be dangerous: after a crash between the two, the provider's retry
+would look like a duplicate and the event would be lost.
+
+### Signatures
+
+Signatures are checked against the raw bytes, with a constant-time comparison.
+Each source can have several active secrets, so a secret can be rotated without
+rejecting events. Secrets and signatures never reach logs or storage.
+
+| Provider | Event ID | What the signature covers | Replay protection |
+|---|---|---|---|
+| Stripe | `id` in the body | timestamp + body | 5-minute limit, then deduplication |
+| Standard Webhooks | `webhook-id` | ID + timestamp + body | 5-minute limit, then deduplication |
+| GitHub | `X-GitHub-Delivery` | body only | deduplication only |
+| No ID | hash of the raw body | depends on the provider | deduplication |
+
+Two weak spots remain:
+
+- **GitHub does not sign the delivery ID or a timestamp.** Someone holding a captured request could change the ID and have it accepted as new. TLS makes capture unlikely, and accepting only GitHub's published IP ranges narrows it further.
+- **Using the body hash as an ID** treats two genuinely separate but identical events as one. It is a last resort, enabled per source.
+
+### Large bodies
+
+Bodies over 900 KB go to object storage, and the log carries a reference. This
+keeps rare large events from affecting the log's normal traffic.
+
+## 4. Applying an event once
+
+### Event identity
+
+`event_key` is the first 16 bytes of SHA-256 over the source and the provider's
+event ID. With 1.4 billion keys, the chance of any collision is about 3 in 10²¹.
+
+The key also decides the log partition, one of 48. Every copy of an event
+therefore lands in the same partition.
+
+### The transaction
+
+```mermaid
+sequenceDiagram
+  participant L as Log
+  participant W as Worker
+  participant D as PostgreSQL
+  L->>W: batch of events
+  W->>D: BEGIN
+  W->>D: move position from expected to new (locks the row)
+  Note over W,D: position not as expected: another worker took over, roll back
+  W->>D: which of these keys are in the inbox?
+  W->>D: apply effects for new keys only
+  W->>D: record the new keys
+  W->>D: COMMIT
+```
+
+The position is one row per consumer and partition. It does two jobs:
+
+- **Fence.** The update succeeds only from the expected position. A stale worker that still thinks it owns the partition changes nothing.
+- **Lock.** All work on one event key goes through the same row, including retries. Two transactions can never both find a key missing and both apply it.
+
+| Crash point | Result |
+|---|---|
+| Before the commit | Everything rolls back; the batch is read again |
+| After the commit | The position has moved; the batch is not applied again |
+
+### Calls to outside services
+
+An HTTP call cannot join a database transaction. External workers look the key up
+first, call the service with `event_key` as the idempotency key, then record it. A
+crash between the call and the record repeats the call with the same key. If the
+service ignores the key, the effect can happen twice. No design on our side can
+remove that.
+
+### Keeping 1.4 billion IDs
+
+IDs are stored as 16 bytes, without payloads. At about 100 bytes per row with
+its index, that is 140 GB for each consumer, of which about 56 GB is index
+[estimate]. The index should fit in memory.
+
+The table is split by day, and a day expires by dropping its partition. Deleting
+200 million rows a day would instead cause constant cleanup work. PostgreSQL
+cannot enforce uniqueness across the daily partitions, which is why the lock
+above is essential.
+
+**Expiry follows progress, not the clock.** Suppose workers fall 2 days behind.
+A duplicate received on day 6 is processed on day 8, after a clock-based expiry
+would have dropped its ID. So a day is dropped only once everything received
+within 7 days of it, including spilled events, has been processed.
+
+### Order
+
+Events are processed in no guaranteed order. Stripe does not promise order
+either, so arrival order may already be wrong. Consumers that care compare
+versions or fetch the current state.
+
+## 5. When things fail
+
+| Failure | What happens | Event loss |
+|---|---|---|
+| Intake instance dies | Others continue. Requests in flight get no 2xx. | None accepted |
+| One log broker dies | The other two are a majority; writes continue | None |
+| Log unavailable | Intake spills to object storage, then re-feeds | None |
+| Log and object storage both down | 503. Stripe retries; GitHub must be asked. | None accepted |
+| Worker dies | Rolls back; another worker resumes | None |
+| PostgreSQL down | Workers stop; intake continues; the log grows | None |
+| PostgreSQL fails over and loses its last commits | Effects, IDs and position go back together, so the events are applied again from the log | None |
+| Downstream service down | Its consumer pauses; others continue | None |
+| One event always fails | Moves to retry, then dead letter | None; kept for replay |
+| Archiver down | Its lag grows; the log keeps 72 h | None within 72 h |
+
+The PostgreSQL failover row is a benefit of keeping the position beside the
+effects: asynchronous replication is safe here.
+
+### One bad event or a bad service?
+
+These need opposite treatment.
+
+- **A bad event** must step aside. It is saved in a `failed_event` table in the same transaction that moves the position, and the partition carries on.
+- **A bad service** must stop its consumer. Otherwise millions of healthy events would use up their retries and become dead letters.
+
+A circuit breaker tells them apart. If at least half of the last 20 or more calls
+failed, the consumer pauses, then tests with several different events before it
+resumes. Otherwise each failure belongs to its event.
+
+### Retries and dead letters
+
+```mermaid
+stateDiagram-v2
+  [*] --> Stored: 2xx sent
+  Stored --> Done: effect committed
+  Stored --> Retrying: event failed
+  Retrying --> Done: retry succeeded
+  Retrying --> Retrying: failed again
+  Retrying --> Dead: 6 retries failed
+  Dead --> Retrying: operator replays
+```
+
+Retries wait 1 min, 5 min, 30 min, 2 h, 8 h and 24 h, with random variation.
+That gives about 35 hours for a fix. After that the event is dead: kept, visible,
+and replayable through the same protected path.
+
+### The spill path
+
+Writing one object per event would exceed the 3,500 writes per second that S3
+documents per prefix, so each intake instance groups events for up to 100 ms.
+With 20 instances that is about 200 writes per second [estimate]. After repeated
+timeouts, intake goes straight to the spill store and only probes the log.
+
+A re-feed job later appends spilled events to the log, and deletes each object
+only after the log confirms. This can create duplicates, which the inbox absorbs.
+
+### If intake itself is down
+
+Stripe retries for up to three days, and lists undelivered events for 30 days.
+GitHub does not retry automatically, but lets us request redelivery for 3 days. A
+scheduled job should compare and request what is missing. Intake runs in several
+zones, because this is the one place where an outage can lose events.
+
+## 6. Recovering from a backlog
+
+A 6-hour consumer outage at the average rate leaves 50 million events (250 GB).
+If workers can process 10,000 events/s [estimate] while 2,315/s keep arriving, the
+backlog clears in about 1.8 hours. If the whole outage happened at peak rate, it
+would be 250 million events and 9 hours.
+
+Workers must therefore be sized for catching up, not for the average. The log
+holds 72 hours, enough for a weekend. Alerts fire long before that.
+
+If a worker finds its position is older than the log's oldest event, it stops
+and raises an alert. It must never skip ahead silently. The gap is refilled from
+the archive.
+
+## 7. Storage and capacity
+
+| Store | Holds | Size |
+|---|---|---|
+| Log | 72 h, 3 copies | 9 TB, so 3 TB on each of 3 brokers; provision 6 TB NVMe each |
+| Inbox | 7 days of IDs | 140 GB per consumer [estimate] |
+| Raw archive | 30 days, before compression | 30 TB |
+
+- **Brokers:** each writes up to 57.9 MB/s at peak. Three consumers read about 174 MB/s in total. Every write is flushed, so disk latency matters more than bandwidth.
+- **PostgreSQL:** batches of 500 events turn 11,574 events/s into about 23 commits/s per consumer. Row inserts and index lookups are the real limit, to be measured.
+- **Archive:** one object per partition for each 64 MB or 5 minutes, deleted by a lifecycle rule after 30 days.
+
+**Replaying from the archive has a limit.** IDs are kept for 7 days, but raw events
+for 30. Replaying an event older than its ID would apply it again. The replay
+tool refuses this unless the operator overrides it or the consumer is new.
+
+## 8. Alternatives considered
+
+| Alternative | Why not |
+|---|---|
+| Process inside the request | Any slow consumer becomes failed deliveries |
+| PostgreSQL as the queue | Simpler, and the right first choice at perhaps a tenth of this load [estimate]. Here it ties intake to the busiest database. |
+| Batch straight to object storage | No brokers, but every request waits for its batch, and we would build work assignment and progress tracking ourselves |
+| Managed queue with deduplication | SQS FIFO remembers IDs for 5 minutes; we need 7 days |
+| Redis for deduplication | The ID and the effect are saved separately, so a crash can lose or repeat an event |
+| Bloom filter alone | A false positive silently drops a real event |
+| Apache Kafka | Would work. Redpanda flushes before confirming by default. We use only the Kafka API, so switching remains possible. |
+
+The cost of this design is three stateful systems to run. Redpanda's licence is
+also not open source in the usual sense, and should be checked before production use.
+
+The decision records are in [adr/](adr/).
+
+## 9. Security and privacy
+
+- TLS on every connection; encryption at rest in every store.
+- Secrets live in a secret manager, never in the log, the database or application logs.
+- Payloads may contain personal data. Application logs carry event keys, not bodies.
+- Raw data expires after 30 days. Dead letters contain payloads too, and are purged after 30 days.
+- Request size, concurrency and rate are limited per source, so one provider cannot starve the others.
+
+## 10. Operating it
+
+| Alert | Why it matters |
+|---|---|
+| Any spill write | The log is failing; this path should be silent |
+| Oldest unprocessed event over 15 min; urgent at 24 h | The log keeps only 72 h |
+| Any new dead letter | Someone must fix and replay |
+| Circuit breaker open | A downstream service is down |
+| Rise in 401s for one source | An attack, or a secret rotated on one side only |
+| Intake 5xx or p99 latency over 1 s | Providers may count deliveries as failed |
+| Tomorrow's inbox partition missing | Inserts would fail at midnight UTC |
+
+Reconciliation compares, per hour, the events accepted with the events done,
+retrying, dead or known duplicates. Any difference is a bug.
+
+## 11. Evidence
+
+To be filled in with measured results from the reference implementation: crash
+tests, outage tests and a laptop load test. A laptop cannot prove 1 TB a day. It
+can prove correctness under failure and give a per-core rate to extrapolate from.
+
+## 12. Known limits
+
+- An outside service that ignores idempotency keys may see an event twice.
+- A duplicate that arrives more than 7 days after the first is treated as new.
+- Stripe sometimes creates two separate event objects for one change. Their IDs differ, so the consumer must compare the object ID and event type.
+- One region only. Losing the region stops intake.
+- The number of log partitions is fixed; changing it needs a full drain.
+
+## Sources
+
+- **Stripe:** [webhooks](https://docs.stripe.com/webhooks), [undelivered events](https://docs.stripe.com/webhooks/process-undelivered-events)
+- **GitHub:** [best practices](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks), [payloads and headers](https://docs.github.com/en/webhooks/webhook-events-and-payloads), [redelivery](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks)
+- **Standard Webhooks:** [specification](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md)
+- **Redpanda:** [producer acknowledgements](https://docs.redpanda.com/streaming/26.1/develop/produce-data/configure-producers.md), [licensing](https://docs.redpanda.com/streaming/26.1/get-started/licensing/overview/)
+- **PostgreSQL:** [partitioning](https://www.postgresql.org/docs/current/ddl-partitioning.html), [locking](https://www.postgresql.org/docs/current/explicit-locking.html), [isolation](https://www.postgresql.org/docs/current/transaction-iso.html), [replication](https://www.postgresql.org/docs/current/warm-standby.html)
+- **AWS:** [S3 performance](https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance.html), [SQS deduplication](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/using-messagededuplicationid-property.html)
+- **Redis:** [replication](https://redis.io/docs/latest/operate/oss_and_stack/management/replication/)
