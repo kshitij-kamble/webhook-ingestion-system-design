@@ -4,13 +4,20 @@
 
 ## Active arcs
 
-| Topic | Phase | Updated | Backlog |
-|---|---|---|---|
-| [webhook-ingestion-design](phases/2026-12-22-webhook-ingestion-design/index.md) | reconcile | 2026-12-22 |  |
+_None._
 
 ## Backlog
 
-_Empty._
+open: 6 · in-progress: 0 · done: 0 · dropped: 0
+
+**Open**
+
+- `b-20261222-001` **Replay events from the raw archive** (feature) #3
+- `b-20261222-002` **Reconcile accepted events against processed events** (feature) #4
+- `b-20261222-003` **Metrics and alerts** (feature) #5
+- `b-20261222-004` **Store large bodies outside the log** (feature) #6
+- `b-20261222-005` **Measure the worker with a full-size inbox** (spike) #7
+- `b-20261222-006` **Test a database outage longer than 5 minutes** (spike) #8
 
 ## Recent decisions
 
@@ -22,6 +29,8 @@ _Empty._
 
 ## Recent activity
 
+- 2026-12-23 — Arc webhook-ingestion-design done; chat history exported again
+- 2026-12-22 — Backlog: six punted items added (#3-#8); starter leftovers removed
 - 2026-12-22 — Arc webhook-ingestion-design: design reviewed by the user; chat history exported
 - 2026-12-22 — Arc webhook-ingestion-design: reconcile entered; done gates checked, chat export script written
 - 2026-12-22 — Arc webhook-ingestion-design: load test run on the laptop, results in DESIGN.md section 11; archiver memory capped
@@ -30,5 +39,3 @@ _Empty._
 - 2026-12-22 — Arc webhook-ingestion-design: prep written, first draft of docs/DESIGN.md
 - 2026-12-22 — ADR 0006 accepted: Expire event IDs by dropping daily partitions
 - 2026-12-22 — ADR 0005 accepted: Use Redpanda as the replicated log
-- 2026-12-22 — ADRs 0001-0004 accepted: replicated log, transactional inbox, spill to object storage, no ordering
-- 2026-12-22 — Arc webhook-ingestion-design started (#1)

@@ -1,10 +1,10 @@
 ---
 topic: webhook-ingestion-design
 started: 2026-12-22
-updated: 2026-12-22
+updated: 2026-12-23
 backlog:
 issue: 1
-status: reconcile
+status: done
 ---
 
 # webhook-ingestion-design

@@ -32,10 +32,11 @@ ADRs 0001–0006 were built as decided.
 
 ## Punted work
 
-To add to the backlog once the user confirms: archive replay tool; reconciliation
-job; metrics and alerts; large-body storage; a test with a full-size inbox; an
-outage test longer than the log client's 5-minute poll limit.
+In the backlog since 2026-12-22: archive replay tool (#3); reconciliation job (#4);
+metrics and alerts (#5); large-body storage (#6); a test with a full-size inbox (#7);
+an outage test longer than the log client's 5-minute poll limit (#8).
 
-## Still open
+## Closed
 
-- The punted work above is not in the backlog yet
+Closed on 2026-12-23, with the approval of the user. PR #2 is merged and issue #1 is closed.
+`docs/chat-history.html` was exported again on that day. It ends just before the final commit.
