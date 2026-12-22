@@ -1,11 +1,12 @@
 # Webhook Ingestion System Design
 
-A portfolio-grade system design for reliably ingesting webhooks from third-party providers, with a small reference implementation that demonstrates the key ideas. It is for engineers and interviewers who want to see the design, its trade-offs and working proof of them.
+A portfolio-grade system design for ingesting 1 TB of webhooks a day: ignore duplicate deliveries so no event takes effect twice, and keep every accepted event safe even when downstream services crash. A small reference implementation proves the key ideas on a laptop.
 
 ## Status
 
-Early setup: no design or code yet. See [the current state](docs/STATE.md) and
-[the decision records](docs/adr/).
+The [design document](docs/DESIGN.md) is complete, and the reference implementation runs
+locally. Its correctness and failure tests pass; a first load test
+has run on a laptop. See [the evidence](docs/DESIGN.md#11-evidence) and [the decision records](docs/adr/).
 
 ## Goals
 
@@ -16,11 +17,31 @@ Early setup: no design or code yet. See [the current state](docs/STATE.md) and
 
 ## Getting started
 
-The reference implementation will use TypeScript on Node.js. Setup steps will be
-added once the rest of the stack is chosen.
+You need Node.js 24 or later and Docker. The local stack runs three Redpanda
+brokers, PostgreSQL and SeaweedFS (S3-compatible storage).
+
+```sh
+npm install
+npm run up       # start the stack
+npm run setup    # create the topic, tables and bucket
+npm run intake   # receive webhooks on port 8080
+npm run worker   # in a second terminal: apply events
+npm run load     # in a third: send signed test webhooks for 20 s
+npm run down     # stop the stack, keep its data
+```
+
+The load generator uses all the CPU it can get, so close other heavy programs first.
+
+| Check | Command |
+|---|---|
+| Unit tests | `npm test` |
+| Integration tests (stack running) | `npm run test:integration` |
+| Failure tests, which kill processes and containers | `npm run test:failure` |
+| Failed events: list and replay | `npm run ops` |
 
 ## Project docs
 
+- [AI chat history](docs/chat-history.html) (HTML; download it and open it in a browser)
 - [Backlog](docs/backlog.md)
 - [Acceptance criteria](docs/acceptance-criteria.md)
 - [Definition of done](docs/definition-of-done.md)

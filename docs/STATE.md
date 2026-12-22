@@ -4,7 +4,9 @@
 
 ## Active arcs
 
-_None._
+| Topic | Phase | Updated | Backlog |
+|---|---|---|---|
+| [webhook-ingestion-design](phases/2026-12-22-webhook-ingestion-design/index.md) | reconcile | 2026-12-22 |  |
 
 ## Backlog
 
@@ -12,8 +14,21 @@ _Empty._
 
 ## Recent decisions
 
-_None._
+- [0006. Expire event IDs by dropping daily partitions](adr/0006-daily-partitions-for-event-ids.md) — accepted
+- [0005. Use Redpanda as the replicated log](adr/0005-redpanda-as-the-log.md) — accepted
+- [0004. Do not guarantee event order](adr/0004-no-ordering-guarantee.md) — accepted
+- [0003. Spill to object storage when the log is unavailable](adr/0003-spill-to-object-storage.md) — accepted
+- [0002. Deduplicate in the same transaction as the effect](adr/0002-transactional-inbox-deduplication.md) — accepted
 
 ## Recent activity
 
-- 2026-12-22 — Project bootstrapped from claude-project-starter
+- 2026-12-22 — Arc webhook-ingestion-design: design reviewed by the user; chat history exported
+- 2026-12-22 — Arc webhook-ingestion-design: reconcile entered; done gates checked, chat export script written
+- 2026-12-22 — Arc webhook-ingestion-design: load test run on the laptop, results in DESIGN.md section 11; archiver memory capped
+- 2026-12-22 — Arc webhook-ingestion-design: remaining components built; failure tests T1-T11 pass, load test still to run
+- 2026-12-22 — Arc webhook-ingestion-design: align passed; core pipeline built, tests pass
+- 2026-12-22 — Arc webhook-ingestion-design: prep written, first draft of docs/DESIGN.md
+- 2026-12-22 — ADR 0006 accepted: Expire event IDs by dropping daily partitions
+- 2026-12-22 — ADR 0005 accepted: Use Redpanda as the replicated log
+- 2026-12-22 — ADRs 0001-0004 accepted: replicated log, transactional inbox, spill to object storage, no ordering
+- 2026-12-22 — Arc webhook-ingestion-design started (#1)

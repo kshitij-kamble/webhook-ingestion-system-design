@@ -1,0 +1,75 @@
+# Local demo. Redpanda runs without `--mode dev-container`, because that mode
+# skips fsync and acknowledges early (see ADR 0005).
+name: webhook-ingestion
+
+x-redpanda: &redpanda
+  image: redpandadata/redpanda:v26.1.22
+  healthcheck:
+    test: ["CMD-SHELL", "rpk cluster health | grep -qE 'Healthy:.+true'"]
+    interval: 3s
+    timeout: 5s
+    retries: 30
+
+services:
+  redpanda-0:
+    <<: *redpanda
+    command:
+      - redpanda start --smp 1 --memory 700M --reserve-memory 0M --overprovisioned --check=false
+        --node-id 0 --seeds redpanda-0:33145
+        --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+        --advertise-kafka-addr internal://redpanda-0:9092,external://127.0.0.1:19092
+        --rpc-addr 0.0.0.0:33145 --advertise-rpc-addr redpanda-0:33145
+    entrypoint: ["/bin/bash", "-c", "exec rpk $$0"]
+    ports: ["127.0.0.1:19092:19092"]
+    volumes: ["redpanda-0:/var/lib/redpanda/data"]
+    networks: { default: { ipv4_address: 172.30.83.10 } }
+  redpanda-1:
+    <<: *redpanda
+    command:
+      - redpanda start --smp 1 --memory 700M --reserve-memory 0M --overprovisioned --check=false
+        --node-id 1 --seeds redpanda-0:33145
+        --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:29092
+        --advertise-kafka-addr internal://redpanda-1:9092,external://127.0.0.1:29092
+        --rpc-addr 0.0.0.0:33145 --advertise-rpc-addr redpanda-1:33145
+    entrypoint: ["/bin/bash", "-c", "exec rpk $$0"]
+    ports: ["127.0.0.1:29092:29092"]
+    volumes: ["redpanda-1:/var/lib/redpanda/data"]
+    networks: { default: { ipv4_address: 172.30.83.11 } }
+  redpanda-2:
+    <<: *redpanda
+    command:
+      - redpanda start --smp 1 --memory 700M --reserve-memory 0M --overprovisioned --check=false
+        --node-id 2 --seeds redpanda-0:33145
+        --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:39092
+        --advertise-kafka-addr internal://redpanda-2:9092,external://127.0.0.1:39092
+        --rpc-addr 0.0.0.0:33145 --advertise-rpc-addr redpanda-2:33145
+    entrypoint: ["/bin/bash", "-c", "exec rpk $$0"]
+    ports: ["127.0.0.1:39092:39092"]
+    volumes: ["redpanda-2:/var/lib/redpanda/data"]
+    networks: { default: { ipv4_address: 172.30.83.12 } }
+
+  postgres:
+    image: postgres:18-alpine
+    environment: { POSTGRES_USER: demo, POSTGRES_PASSWORD: demo, POSTGRES_DB: webhooks }
+    ports: ["127.0.0.1:5440:5432"]
+    volumes: ["postgres:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U demo -d webhooks"]
+      interval: 2s
+      retries: 30
+
+  objects:
+    image: chrislusf/seaweedfs:4.59
+    command: server -dir=/data -s3 -master.volumeSizeLimitMB=64
+    environment: { AWS_ACCESS_KEY_ID: demo, AWS_SECRET_ACCESS_KEY: demodemo }
+    ports: ["127.0.0.1:8333:8333"]
+    volumes: ["objects:/data"]
+
+volumes: { redpanda-0: , redpanda-1: , redpanda-2: , postgres: , objects: }
+
+# Brokers need fixed addresses. Without them, two brokers restarted together can swap
+# addresses, and the third never finds a majority again. Other containers get theirs
+# from ip_range, so they cannot take a broker's address.
+networks:
+  default:
+    ipam: { config: [{ subnet: 172.30.83.0/24, ip_range: 172.30.83.128/25 }] }
