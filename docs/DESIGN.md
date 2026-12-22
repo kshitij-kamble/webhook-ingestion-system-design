@@ -358,10 +358,10 @@ that got a 202.
 
 | What was killed | Accepted | Lost | Applied twice |
 |---|---|---|---|
-| Intake, twice | 8,982 | 0 | 0 |
-| Workers, twice | 28,788 | 0 | 0 |
-| PostgreSQL | 58,564 | 0 | 0 |
-| Two of three log brokers | 68,254 | 0 | 0 |
+| Intake, twice | 5,931 | 0 | 0 |
+| Workers, twice | 22,317 | 0 | 0 |
+| PostgreSQL | 45,850 | 0 | 0 |
+| Two of three log brokers | 52,199 | 0 | 0 |
 | Nothing (load test) | 121,087 | 0 | 0 |
 
 While PostgreSQL or the brokers were down, every request still got a 202.

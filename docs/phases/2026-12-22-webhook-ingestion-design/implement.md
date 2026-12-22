@@ -15,10 +15,10 @@ All of T1–T12 pass. The T12 numbers and their limits are in DESIGN.md section 
 
 | Test | Where | Last result, 2026-12-22 |
 |---|---|---|
-| T1 intake killed twice | `test/failure` | 8,982 accepted, 0 missing, 0 twice |
-| T2 workers killed twice | `test/failure` and `test/integration` | 28,788 accepted, 0 missing, 0 twice |
-| T6 PostgreSQL killed | `test/failure` | 58,564 accepted, only 202s, 0 missing, 0 twice |
-| T7 two of three brokers killed | `test/failure` | 68,254 accepted, only 202s, 0 missing, 0 twice |
+| T1 intake killed twice | `test/failure` | 5,931 accepted, 0 missing, 0 twice |
+| T2 workers killed twice | `test/failure` and `test/integration` | 22,317 accepted, 0 missing, 0 twice |
+| T6 PostgreSQL killed | `test/failure` | 45,850 accepted, only 202s, 0 missing, 0 twice |
+| T7 two of three brokers killed | `test/failure` | 52,199 accepted, only 202s, 0 missing, 0 twice |
 | T3, T4, T5, T8, T9, T11, archiver | `test/integration` | pass |
 | T10, archiver memory limit | `test/unit` | pass |
 | T12 load test | `src/demo/load.ts` | 121,087 accepted, 0 missing, 0 twice |
