@@ -81,7 +81,7 @@ on the `origin` repo (it may be public — write nothing secret into issues). Ru
 `gh` from the project root so it targets that repo; if `gh` isn't on PATH, try
 its default install location (on Windows, `"C:\Program Files\GitHub CLI\gh.exe"`).
 Labels match tags one-to-one (`feature`, `bug`, `tech-debt`, `spike`,
-`question`), plus `arc`; `/setup` creates them.
+`question`), plus `arc`; they already exist in the repo.
 
 | Event | GitHub side |
 |---|---|

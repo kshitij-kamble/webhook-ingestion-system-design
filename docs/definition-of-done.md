@@ -14,3 +14,20 @@ the item's own section. An unmet gate blocks `done`.
 - [ ] Failures are visible: failed events are retried, then land in a dead-letter store where they can be inspected and replayed.
 
 <!-- Per-item sections go below this line: ## <id> — <slug>  (`<tag>`) -->
+
+## b-20261222-001 — archive-replay-tool  (`feature`)
+
+- [ ] A test replays events that were already applied and finds none applied twice.
+- [ ] A test shows the tool refusing events outside the ID window.
+
+## b-20261222-002 — reconciliation-job  (`feature`)
+
+- [ ] A test removes an event on purpose and the job reports the difference.
+
+## b-20261222-003 — metrics-and-alerts  (`feature`)
+
+- [ ] Each alert has been triggered at least once in a test or by hand.
+
+## b-20261222-004 — large-body-storage  (`feature`)
+
+- [ ] A test kills intake between storing the body and writing the reference, and no accepted event is lost.

@@ -2,6 +2,7 @@
 
 Newest first. One line per event. Not for commits — see `git log`.
 
+- 2026-12-22 — Backlog: six punted items added (#3-#8); starter leftovers removed
 - 2026-12-22 — Arc webhook-ingestion-design: design reviewed by the user; chat history exported
 - 2026-12-22 — Arc webhook-ingestion-design: reconcile entered; done gates checked, chat export script written
 - 2026-12-22 — Arc webhook-ingestion-design: load test run on the laptop, results in DESIGN.md section 11; archiver memory capped
