@@ -76,6 +76,7 @@ separate zones, losing any one machine or zone loses nothing.
 | Response | When |
 |---|---|
 | 202 | Stored in the log or the spill store |
+| 400 | Signed, but carries no event ID |
 | 401 | Signature missing, wrong or too old |
 | 404 | Unknown source |
 | 413 | Body over 25 MB, GitHub's own payload limit |
@@ -204,7 +205,12 @@ These need opposite treatment.
 
 A circuit breaker tells them apart. If at least half of the last 20 or more calls
 failed, the consumer pauses, then tests with several different events before it
-resumes. Otherwise each failure belongs to its event.
+resumes. The majority of those tests decides, so one bad event cannot keep a
+healthy service cut off. Otherwise each failure belongs to its event.
+
+The first few failures of an outage, fewer than 20, come before the breaker can
+judge. Those events go to retry. Retries also wait while the breaker is open, so
+the outage does not use up their attempts.
 
 ### Retries and dead letters
 
@@ -268,7 +274,8 @@ the archive.
 
 **Replaying from the archive has a limit.** IDs are kept for 7 days, but raw events
 for 30. Replaying an event older than its ID would apply it again. The replay
-tool refuses this unless the operator overrides it or the consumer is new.
+tool must refuse this unless the operator overrides it or the consumer is new.
+The reference implementation writes the archive but does not include this tool.
 
 ## 8. Alternatives considered
 
@@ -309,6 +316,9 @@ The decision records are in [adr/](adr/).
 
 Reconciliation compares, per hour, the events accepted with the events done,
 retrying, dead or known duplicates. Any difference is a bug.
+
+The alerts and the reconciliation job are part of the design. The reference
+implementation does not include them.
 
 ## 11. Evidence
 

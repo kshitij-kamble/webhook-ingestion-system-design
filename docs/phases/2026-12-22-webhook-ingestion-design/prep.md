@@ -115,6 +115,7 @@ order matches the main worker, so the two cannot deadlock.
 | Status | When | Provider's reaction |
 |---|---|---|
 | 202 | Durable in the log, or in the spill store | Done |
+| 400 | Signed, but carries no event ID | Counts as failed |
 | 401 | Signature missing, wrong or too old | Counts as failed |
 | 404 | Unknown source | Counts as failed |
 | 413 | Body over 25 MB | Counts as failed |

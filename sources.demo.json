@@ -1,0 +1,5 @@
+{
+  "stripe-demo": { "scheme": "stripe", "secrets": ["demo-stripe-secret"] },
+  "github-demo": { "scheme": "github", "secrets": ["demo-github-secret"] },
+  "standard-demo": { "scheme": "standard", "secrets": ["whsec_ZGVtby1zdGFuZGFyZC1zZWNyZXQ="] }
+}

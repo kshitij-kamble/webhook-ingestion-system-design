@@ -13,7 +13,19 @@ It's regenerated automatically; never hand-edit it. If a fleet is running
 
 ## Commands
 
-_To be filled in once the stack is chosen (install, dev server, test, lint, typecheck, build)._
+Node 24 or later runs the TypeScript directly; there is no build step.
+
+| Need | Command |
+|---|---|
+| Install | `npm install` |
+| Start / stop the local stack | `npm run up` / `npm run down` |
+| Create topic, tables, bucket | `npm run setup` |
+| Run | `npm run intake`, `worker`, `external`, `archiver`; demo: `downstream`, `load` |
+| Inspect and replay failures, expire IDs | `npm run ops` (prints its usage) |
+| Unit tests | `npm test` |
+| Integration tests (stack must be up) | `npm run test:integration` |
+| Failure tests (kill processes and containers; run alone) | `npm run test:failure` |
+| Lint / typecheck | `npm run lint` / `npm run typecheck` |
 
 ## Domain
 
