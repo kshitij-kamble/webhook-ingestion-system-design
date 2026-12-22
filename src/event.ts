@@ -7,6 +7,8 @@ export interface EventMeta {
   source: string;
   provider: string;
   eventId: string;
+  /** Set only when the provider sends the type outside the body, as GitHub does. Else ''. */
+  eventType: string;
   /** When intake received it, in ms since the epoch. A re-fed event keeps its original time. */
   receivedAt: number;
   contentType: string;
@@ -27,8 +29,8 @@ export function partitionFor(key: Buffer): number {
 }
 
 export function metaOf(e: EventMeta): EventMeta {
-  const { source, provider, eventId, receivedAt, contentType } = e;
-  return { source, provider, eventId, receivedAt, contentType };
+  const { source, provider, eventId, eventType, receivedAt, contentType } = e;
+  return { source, provider, eventId, eventType, receivedAt, contentType };
 }
 
 /** One event as a line of JSON, for object storage. */

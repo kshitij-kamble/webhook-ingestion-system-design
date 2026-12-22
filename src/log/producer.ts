@@ -38,6 +38,7 @@ export class LogProducer {
       { source: e.source },
       { provider: e.provider },
       { event_id: e.eventId },
+      { event_type: e.eventType },
       { received_at: String(e.receivedAt) },
       { content_type: e.contentType },
     ];

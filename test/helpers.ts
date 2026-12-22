@@ -56,6 +56,7 @@ export function makeEvent(
     source,
     provider: 'test',
     eventId,
+    eventType: '',
     receivedAt: Date.now(),
     contentType: 'application/json',
     body: Buffer.from(body),

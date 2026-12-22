@@ -121,6 +121,7 @@ export const httpCall =
       headers: {
         'content-type': event.contentType || 'application/octet-stream',
         'idempotency-key': event.key.toString('hex'),
+        'webhook-event-type': event.eventType,
       },
       body: new Uint8Array(event.body),
       signal: AbortSignal.timeout(timeoutMs),

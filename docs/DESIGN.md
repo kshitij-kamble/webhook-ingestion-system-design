@@ -2,7 +2,7 @@
 
 A design for receiving 1 TB of webhooks a day from third-party providers.
 
-- **No accepted event is lost**, even while databases or downstream services are down.
+- **No accepted event is lost**, even while databases or downstream services are down (for the database, up to 72 hours).
 - **A repeated delivery has no second effect.**
 
 _Status: draft with first measurements, 2026-12-22. Sizes marked [estimate] are
@@ -24,6 +24,7 @@ flowchart LR
   X --> D
   D <--> R[Retry worker]
   A --> O[(Object storage<br/>raw archive, 30 days)]
+  A -->|offset| D
 ```
 
 1. **Intake** checks the signature, writes the event to a replicated log, and only then returns a 2xx. It calls no database and no downstream service.
@@ -103,8 +104,14 @@ rejecting events. Secrets and signatures never reach logs or storage.
 
 Two weak spots remain:
 
-- **GitHub does not sign the delivery ID or a timestamp.** Someone holding a captured request could change the ID and have it accepted as new. TLS makes capture unlikely, and accepting only GitHub's published IP ranges narrows it further.
+- **GitHub signs only the body, not the delivery ID, event type or a timestamp.** Someone holding a captured request could change the ID and have it accepted as new. TLS makes capture unlikely, and accepting only GitHub's published IP ranges narrows it further.
 - **Using the body hash as an ID** treats two genuinely separate but identical events as one. It is a last resort, enabled per source.
+
+### What is stored
+
+The raw body, byte for byte, with the source, event ID, receive time, content type
+and event type. GitHub sends the event type only in the `X-GitHub-Event` header,
+so storing the body alone would lose it.
 
 ### Large bodies
 
@@ -156,6 +163,11 @@ crash between the call and the record repeats the call with the same key. If the
 service ignores the key, the effect can happen twice. No design on our side can
 remove that.
 
+The service's speed sets how many calls must run at once. At 100 ms per call, the
+average rate needs about 230 calls in flight and the peak about 1,160. A service
+that cannot take that is protected by the log: its backlog grows, and nothing else
+slows down.
+
 ### Keeping 1.4 billion IDs
 
 IDs are stored as 16 bytes, without payloads. A row with its index took about 125
@@ -188,11 +200,15 @@ versions or fetch the current state.
 | Log unavailable | Intake spills to object storage, then re-feeds | None |
 | Log and object storage both down | 503. Stripe retries; GitHub must be asked. | None accepted |
 | Worker dies | Rolls back; another worker resumes | None |
-| PostgreSQL down | Workers stop; intake continues; the log grows | None |
+| PostgreSQL down | Workers and archiver stop; intake continues; the log grows | None within 72 h |
 | PostgreSQL fails over and loses its last commits | Effects, IDs and position go back together, so the events are applied again from the log | None |
-| Downstream service down | Its consumer pauses; others continue | None |
+| Downstream service down | Its consumer pauses; others continue | None; after 72 h, refill from the archive |
 | One event always fails | Moves to retry, then dead letter | None; kept for replay |
 | Archiver down | Its lag grows; the log keeps 72 h | None within 72 h |
+
+**The longest safe PostgreSQL outage is 72 hours.** The archiver keeps its position
+there too, so while PostgreSQL is down, new events exist only in the log. If an
+outage could last longer, extend the log's retention before it runs out.
 
 The PostgreSQL failover row is a benefit of keeping the position beside the
 effects: asynchronous replication is safe here.
@@ -204,7 +220,7 @@ These need opposite treatment.
 - **A bad event** must step aside. It is saved in a `failed_event` table in the same transaction that moves the position, and the partition carries on.
 - **A bad service** must stop its consumer. Otherwise millions of healthy events would use up their retries and become dead letters.
 
-A circuit breaker tells them apart. If at least half of the last 20 or more calls
+A circuit breaker tells them apart. If at least half of the last 20 calls
 failed, the consumer pauses, then tests with several different events before it
 resumes. The majority of those tests decides, so one bad event cannot keep a
 healthy service cut off. Otherwise each failure belongs to its event.
@@ -217,11 +233,12 @@ the outage does not use up their attempts.
 
 ```mermaid
 stateDiagram-v2
+  direction LR
+  Retrying: Retrying, up to 6 times
   [*] --> Stored: 2xx sent
   Stored --> Done: effect committed
   Stored --> Retrying: event failed
   Retrying --> Done: retry succeeded
-  Retrying --> Retrying: failed again
   Retrying --> Dead: 6 retries failed
   Dead --> Retrying: operator replays
 ```
@@ -234,7 +251,8 @@ and replayable through the same protected path.
 
 Writing one object per event would exceed the 3,500 writes per second that S3
 documents per prefix, so each intake instance groups events for up to 100 ms.
-With 20 instances that is about 200 writes per second [estimate]. After repeated
+That is about 10 writes per second for each instance, far below the limit even with
+100 instances. After repeated
 timeouts, intake goes straight to the spill store and only probes the log.
 
 A re-feed job later appends spilled events to the log, and deletes each object
@@ -252,14 +270,14 @@ zones, because this is the one place where an outage can lose events.
 A 6-hour consumer outage at the average rate leaves 50 million events (250 GB).
 If workers can process 10,000 events/s [estimate; see section 11] while 2,315/s keep arriving, the
 backlog clears in about 1.8 hours. If the whole outage happened at peak rate, it
-would be 250 million events and 9 hours.
+would be 250 million events and 9 hours, once arrivals return to average.
 
 Workers must therefore be sized for catching up, not for the average. The log
 holds 72 hours, enough for a weekend. Alerts fire long before that.
 
 If a worker finds its position is older than the log's oldest event, it stops
 and raises an alert. It must never skip ahead silently. The gap is refilled from
-the archive.
+the archive, within the limit described in section 7.
 
 ## 7. Storage and capacity
 
@@ -269,14 +287,15 @@ the archive.
 | Inbox | 7 days of IDs | 175 GB per consumer [estimate] |
 | Raw archive | 30 days, before compression | 30 TB |
 
+- **Intake:** about 3.4 cores at peak [estimate from section 11]. Run at least two instances in each of three zones, so losing a zone leaves enough.
 - **Brokers:** each writes up to 57.9 MB/s at peak. Three consumers read about 174 MB/s in total. Every write is flushed, so disk latency matters more than bandwidth.
-- **PostgreSQL:** batches of 500 events turn 11,574 events/s into about 23 commits/s per consumer. Row inserts and index lookups are the real limit. They have been measured only on a small inbox (section 11).
+- **PostgreSQL:** full batches of 500 events for one partition would turn 11,574 events/s into about 23 commits/s per consumer. With no backlog, batches are smaller and commits more frequent. Row inserts and index lookups are the real limit. They have been measured only on a small inbox (section 11).
+- **If one PostgreSQL server is not enough,** split by log partition. A key's position, inbox rows and retries all belong to one partition, so each transaction still stays on one server, provided the effects are split the same way.
 - **Archive:** one object per partition for each 64 MB or 5 minutes, deleted by a lifecycle rule after 30 days. An archiver holds these in memory, and 48 partitions could add up to 3 GB, so past a total of 256 MB it writes the larger ones early.
 
 **Replaying from the archive has a limit.** IDs are kept for 7 days, but raw events
 for 30. Replaying an event older than its ID would apply it again. The replay
 tool must refuse this unless the operator overrides it or the consumer is new.
-The reference implementation writes the archive but does not include this tool.
 
 ## 8. Alternatives considered
 
@@ -293,7 +312,14 @@ The reference implementation writes the archive but does not include this tool.
 The cost of this design is three stateful systems to run. Redpanda's licence is
 also not open source in the usual sense, and should be checked before production use.
 
-The decision records are in [adr/](adr/).
+The main decisions, each with its reasons and costs:
+
+- [0001](adr/0001-replicated-log-as-event-store.md): acknowledge after writing to a replicated log
+- [0002](adr/0002-transactional-inbox-deduplication.md): deduplicate in the same transaction as the effect
+- [0003](adr/0003-spill-to-object-storage.md): spill to object storage when the log is unavailable
+- [0004](adr/0004-no-ordering-guarantee.md): do not guarantee order
+- [0005](adr/0005-redpanda-as-the-log.md): use Redpanda as the log
+- [0006](adr/0006-daily-partitions-for-event-ids.md): expire event IDs by dropping daily partitions
 
 ## 9. Security and privacy
 
@@ -309,6 +335,7 @@ The decision records are in [adr/](adr/).
 |---|---|
 | Any spill write | The log is failing; this path should be silent |
 | Oldest unprocessed event over 15 min; urgent at 24 h | The log keeps only 72 h |
+| Broker disk over 70% full | More traffic than planned fills the disk before 72 h |
 | Any new dead letter | Someone must fix and replay |
 | Circuit breaker open | A downstream service is down |
 | Rise in 401s for one source | An attack, or a secret rotated on one side only |
@@ -317,9 +344,6 @@ The decision records are in [adr/](adr/).
 
 Reconciliation compares, per hour, the events accepted with the events done,
 retrying, dead or known duplicates. Any difference is a bug.
-
-The alerts and the reconciliation job are part of the design. The reference
-implementation does not include them.
 
 ## 11. Evidence
 
@@ -359,14 +383,26 @@ were 5 KB. Each load phase ran for 15 seconds, once.
 - **Worker:** the drain rate is above the 10,000/s assumed in section 6. But the inbox held at most 151,000 IDs, not 1.4 billion, and the demo effect is one small insert. A full-size inbox must be tested before relying on this rate.
 - **Both together:** the whole pipeline kept up at 2,980 events/s, above the 2,315/s average, and the worker was not behind at the end.
 
-Not tested: a full-size inbox, brokers on separate machines, runs of hours, and an
-outage longer than a few minutes.
+### Not tested, not built
+
+**Not tested:** a full-size inbox, brokers on separate machines, runs of hours, and
+an outage longer than a few minutes.
+
+**Designed but not in the reference implementation:**
+
+- alerts, metrics and the reconciliation job
+- replay from the archive, and requesting redelivery from GitHub
+- storage for bodies over 900 KB (the demo answers 413)
+- limits per source (the demo has one global limit on concurrent requests)
+- removal of old archives and dead letters after 30 days
+- TLS, encryption at rest, a secret manager and several zones
 
 ## 12. Known limits
 
 - An outside service that ignores idempotency keys may see an event twice.
 - A duplicate that arrives more than 7 days after the first is treated as new.
 - Stripe sometimes creates two separate event objects for one change. Their IDs differ, so the consumer must compare the object ID and event type.
+- A PostgreSQL outage of more than 72 hours loses events unless the log's retention is extended.
 - One region only. Losing the region stops intake.
 - The number of log partitions is fixed; changing it needs a full drain.
 

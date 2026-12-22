@@ -31,6 +31,7 @@ export function createIntake(sources: Record<string, Source>, store: DurableStor
       source: name,
       provider: source.scheme,
       eventId: verdict.eventId,
+      eventType: source.scheme === 'github' ? String(req.headers['x-github-event'] ?? '') : '',
       receivedAt: Date.now(),
       contentType: String(req.headers['content-type'] ?? ''),
       body,

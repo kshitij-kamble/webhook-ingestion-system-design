@@ -35,6 +35,7 @@ deliberate repeats. Run time was shared with other tests, so these are not speed
 - The breaker needs 20 results, so the first few failures of an outage go to retry. T8 first claimed none would; the test and DESIGN.md now state the real behaviour.
 - Two brokers restarted together swapped IP addresses in Docker, and the cluster never regained a majority. This belongs to the demo network, not the design. `compose.yaml` now gives brokers fixed addresses.
 - The archiver could hold up to 3 GB in memory (64 MB for each of 48 partitions). It now has a total limit of 256 MB of event bodies; its process peaked at 817 MB while clearing a backlog.
+- GitHub sends the event type only in the `X-GitHub-Event` header, and it was not stored. It now travels through the log, spill store, archive and retries, and is sent to outside services. The pipeline test covers the log and spill paths.
 - An inbox row with its index takes about 125 bytes, not the 100 first estimated.
 - Expiry compares positions with the end of the log instead of using append times. It is simpler and also covers idle partitions.
 

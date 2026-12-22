@@ -142,6 +142,7 @@ function decode(m: Message): LogRecord {
       source,
       provider: text('provider'),
       eventId,
+      eventType: text('event_type'),
       receivedAt: Number(text('received_at')),
       contentType: text('content_type'),
       body: m.value ?? Buffer.alloc(0),

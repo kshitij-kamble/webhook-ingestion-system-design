@@ -10,6 +10,7 @@ import { DurableStore } from '../../src/intake/store.ts';
 import { LogProducer } from '../../src/log/producer.ts';
 import { refeed } from '../../src/spill/refeed.ts';
 import { SpillStore } from '../../src/spill/store.ts';
+import type { Effect } from '../../src/worker/apply.ts';
 import { transactionalProcessor } from '../../src/worker/retry.ts';
 import { runWorker } from '../../src/worker/worker.ts';
 import { createLab, effects } from '../helpers.ts';
@@ -34,8 +35,17 @@ test('signed requests travel through intake, log or spill, and worker, once each
   const send = async (id: string): Promise<void> => {
     const body = JSON.stringify({ id });
     const signature = `sha256=${createHmac('sha256', 's').update(body).digest('hex')}`;
-    const headers = { 'x-github-delivery': id, 'x-hub-signature-256': signature };
+    const headers = {
+      'x-github-delivery': id,
+      'x-github-event': 'issues',
+      'x-hub-signature-256': signature,
+    };
     assert.equal((await fetch(url, { method: 'POST', body, headers })).status, 202);
+  };
+  const types = new Set<string>();
+  const effect: Effect = async (tx, events) => {
+    for (const e of events) types.add(e.eventType);
+    await ledgerEffect(tx, events);
   };
   const stop = new AbortController();
   const options = {
@@ -43,7 +53,7 @@ test('signed requests travel through intake, log or spill, and worker, once each
     brokers: config.brokers,
     topic: run,
     consumer: run,
-    processor: transactionalProcessor(pool, run, ledgerEffect),
+    processor: transactionalProcessor(pool, run, effect),
   };
   const workers = [runWorker(options, stop.signal), runWorker(options, stop.signal)];
 
@@ -64,6 +74,7 @@ test('signed requests travel through intake, log or spill, and worker, once each
     const seen = await effects(pool, run);
     assert.deepEqual([...seen.keys()].sort(), ids.sort());
     assert.ok([...seen.values()].every((n) => n === 1));
+    assert.deepEqual([...types], ['issues']); // through the log and through the spill store
   } finally {
     stop.abort();
     await Promise.all(workers);

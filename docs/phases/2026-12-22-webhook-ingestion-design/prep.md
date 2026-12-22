@@ -40,7 +40,7 @@ Topic `webhooks.events`: 48 partitions, 3 replicas, 72 h retention, write cachin
 |---|---|
 | Key | `event_key` |
 | Value | Raw body, byte for byte |
-| Headers | `v` (envelope version, 1), `source`, `provider`, `event_id`, `received_at`, `content_type`, `body_ref` (only for large bodies) |
+| Headers | `v` (envelope version, 1), `source`, `provider`, `event_id`, `event_type` (GitHub sends it only in a header), `received_at`, `content_type`, `body_ref` (only for large bodies) |
 
 Signatures and secrets are never written. Bodies over 900 KB go to object
 storage first, and the record carries `body_ref`. Over 25 MB is refused.
