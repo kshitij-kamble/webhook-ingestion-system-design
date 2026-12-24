@@ -1,0 +1,25 @@
+<section class="guide">
+<h2>Guide to this history</h2>
+<p><em>Added afterwards, on 25 December 2026, to help readers find their way. It is not part of the chat. The AI wrote it. The history follows below.</em></p>
+<h3>Decisions</h3>
+<p>For the main choices, the AI set out options with their costs and the user decided.</p>
+<ul>
+<li><a href="#m3">The goal</a>: receive 1 TB a day, ignore repeats, and keep everything safe when downstream services crash.</li>
+<li><a href="#m4">The assumptions</a>: 5 KB events, peaks of 5 times the average, and repeats recognised for 7 days. The user took the recommended options.</li>
+<li><a href="#m7">The architecture</a>: a replicated log, the event ID saved together with its effect, object storage as the fallback, and no promise about order. The user took the recommended options.</li>
+<li><a href="#m9">Redpanda instead of Kafka</a>: the user's own suggestion, because it is lighter to run.</li>
+<li><a href="#m2">What counts as done</a>: no event loss, safe against duplicates, signatures verified, and failures visible.</li>
+</ul>
+<h3>Testing by breaking things</h3>
+<ul>
+<li><a href="#m26">The failure tests</a> killed intake, workers, PostgreSQL and two of the three log brokers while webhooks kept arriving. No accepted event was lost or applied twice.</li>
+<li>The tests found real faults. In one, a database connection lost in the middle of a transaction crashed the worker. It was fixed, and <a href="https://github.com/kshitij-kamble/webhook-ingestion-system-design/blob/main/docs/phases/2026-12-22-webhook-ingestion-design/implement.md#found-while-building">the full list is in the build notes</a>.</li>
+</ul>
+<h3>Questioning the result</h3>
+<ul>
+<li><a href="#m35">"Is everything about system working or not?"</a> The answer separates what was tested from what is only calculated.</li>
+<li><a href="#m36">A request for real data and real conditions</a> led to a plan for larger tests. They have not been built or run.</li>
+</ul>
+<h3>Limits</h3>
+<p>All tests ran on one laptop, so 1 TB a day is a calculation, not a measured result. <a href="https://github.com/kshitij-kamble/webhook-ingestion-system-design/blob/main/docs/DESIGN.md#11-evidence">Section 11 of the design document</a> lists what was not tested or built, and <a href="https://github.com/kshitij-kamble/webhook-ingestion-system-design/issues">issues #3 to #8</a> track the main gaps.</p>
+</section>

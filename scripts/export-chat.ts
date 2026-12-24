@@ -120,7 +120,7 @@ function read(file: string): Entry[] {
 function resultHtml(content: Block['content'], sessionDir: string): string {
   const blocks: Block[] =
     typeof content === 'string' ? [{ type: 'text', text: content }] : (content ?? []);
-  return blocks
+  const html = blocks
     .map((b) => {
       if (b.type === 'image' && b.source?.type === 'base64') {
         counts.images++;
@@ -137,6 +137,9 @@ function resultHtml(content: Block['content'], sessionDir: string): string {
       return `<pre>${esc(text)}</pre>${full}`;
     })
     .join('');
+  if (!PRINTED_COPY.test(html)) return html;
+  hiddenResults++;
+  return '<p><em>Result not shown: it printed the conversation that is left out of this page.</em></p>';
 }
 
 function toolHtml(call: Block, result: Block | undefined, sessionDir: string): string {
@@ -192,8 +195,27 @@ function attachmentHtml(e: Entry): string {
 const note = (title: string, text: string): string =>
   `<details class="note"><summary>${esc(title)}</summary><pre>${esc(text)}</pre></details>`;
 
+// The first request was stopped after 5 seconds and sent again. The page says it is left out.
+const RESTART = '2026-12-22T05:19:05Z';
+// A conversation left out at the user's request: wording a project update and a client
+// email, to the end of that session. The page says so.
+const LEFT_OUT = { from: '2026-12-22T17:54:40.297Z', to: '2026-12-22T19:57:00Z' };
+// Later command results that printed that conversation are replaced with a visible note.
+const PRINTED_COPY = /more manager friendly|root cause analysis format/i;
+// The project work ended here. Later practice and talk about this page are not shown.
+const END = '2026-12-22T20:03:00Z';
+let omitted = 0;
+let hiddenResults = 0;
+
 function conversation(file: string, isSubagent = false): string {
-  const entries = read(file);
+  const all = read(file);
+  const entries = all.filter(
+    (e) =>
+      !e.timestamp ||
+      (e.timestamp >= RESTART &&
+        e.timestamp < END &&
+        !(e.timestamp >= LEFT_OUT.from && e.timestamp < LEFT_OUT.to)),
+  );
   const sessionDir = file.replace(/\.jsonl$/, '');
   const results = new Map<string, Block>();
   const calls = new Set<string>();
@@ -205,6 +227,7 @@ function conversation(file: string, isSubagent = false): string {
     }
   }
   const html: string[] = [];
+  omitted += all.length - entries.length;
   for (const e of entries) {
     if (e.type === 'attachment') html.push(attachmentHtml(e));
     if (e.type === 'system' && e.subtype === 'away_summary') {
@@ -262,7 +285,9 @@ const parts = sessions.map((file, i) => {
   toc.push(`</ol><h3><a href="#s${i + 1}">Session ${i + 1}</a></h3><ol>`);
   const main = conversation(file);
   const subDir = join(file.replace(/\.jsonl$/, ''), 'subagents');
-  const subs = existsSync(subDir) ? readdirSync(subDir).filter((f) => f.endsWith('.jsonl')) : [];
+  const subs = existsSync(subDir)
+    ? readdirSync(subDir).filter((f) => f.endsWith('.jsonl') && started(join(subDir, f)) < END)
+    : [];
   const subHtml = subs.map((f) => {
     const meta = JSON.parse(
       readFileSync(join(subDir, f.replace(/\.jsonl$/, '.meta.json')), 'utf8'),
@@ -290,25 +315,40 @@ details { margin: .4rem 0; border: 1px solid var(--line); border-radius: 6px; pa
 summary { cursor: pointer; overflow-wrap: anywhere; } .note { opacity: .85; }
 pre { background: var(--soft); padding: .7rem; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .82rem; }
 .scroll { overflow-x: auto; } table { border-collapse: collapse; margin: .6rem 0; } th, td { border: 1px solid var(--line); padding: .3rem .6rem; text-align: left; }
+.guide { border: 2px solid var(--line); border-radius: 8px; padding: 0 1rem .5rem; } .guide h2 { border: 0; margin-top: 0; } .guide h3 { margin-top: 1rem; }
 img { max-width: 100%; } nav li { overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
 <h1>AI chat history: webhook ingestion system design</h1>
 %SUMMARY%
+%GUIDE%
 <nav><h2>What the user said and decided</h2><ol>${toc.join('\n')}</ol></nav>
 ${parts.join('\n')}
 </body>
 </html>
 `;
 
-const summary = `<p>All ${sessions.length} Claude Code sessions of this project, in order, with their subagents. Times are India Standard Time. Click a grey row to see a command and its full result.</p>
+const summary = `<p>The ${sessions.length} Claude Code sessions of this project, in order, with their subagents. This history ends on 23 December, when the project work was finished. Later interview practice and discussion about what to include in this history are not shown. Times are India Standard Time. Click a grey row to see a command and its full result. Not included: tool setup records, one setup request that was stopped and sent again, a conversation on 22 December, from 23:24, about writing a project update and a client email, including what to tell the client about results and limits (and ${hiddenResults} command results that printed it), and AI reasoning the tool did not save.</p>
 <p><strong>Redacted:</strong> the user's email address, an account ID, and the names of unrelated sessions, tools and projects on the same computer are replaced with <code>${MARK}</code> (${redactions} places). No other text in the messages, commands or results below was changed.</p>
-<p><strong>Left out:</strong> Claude Code's own setup and bookkeeping records (its system prompt, lists of available tools and skills, request logs). Most AI reasoning was not saved by the tool; what was saved is shown.</p>
 <p>${counts.user} user messages, ${counts.answers} decision prompts, ${counts.assistant} AI messages, ${counts.tools} tool calls.</p>`;
 
-const finished = page.replace('%SUMMARY%', () => summary).replace('<ol></ol>', '');
+const guide = readFileSync(new URL('chat-guide.html', import.meta.url), 'utf8');
+for (const [, id] of guide.matchAll(/href="#(\w+)"/g)) {
+  if (!page.includes(`id="${id}"`)) throw new Error(`the guide links to missing message ${id}`);
+}
+const finished = page
+  .replace('%SUMMARY%', () => summary)
+  .replace('%GUIDE%', () => guide)
+  .replace('<ol></ol>', '');
 const leaked = terms.filter((t) => pattern(t).test(finished));
 if (leaked.length > 0) throw new Error(`${leaked.length} redacted terms are still in the page`);
 writeFileSync(output, finished);
-console.log({ sessions: sessions.length, ...counts, redactions, bytes: finished.length });
+console.log({
+  sessions: sessions.length,
+  omitted,
+  hiddenResults,
+  ...counts,
+  redactions,
+  bytes: finished.length,
+});
