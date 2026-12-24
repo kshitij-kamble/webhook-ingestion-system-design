@@ -39,4 +39,5 @@ an outage test longer than the log client's 5-minute poll limit (#8).
 ## Closed
 
 Closed on 2026-12-23, with the approval of the user. PR #2 is merged and issue #1 is closed.
-`docs/chat-history.html` was exported again on that day. It ends just before the final commit.
+`docs/chat-history.html` was exported again on 2026-12-25 with a reading guide. It ends when the work
+was finished on 2026-12-23. The top of the page lists what is not included.
