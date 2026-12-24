@@ -204,6 +204,10 @@ const LEFT_OUT = { from: '2026-12-22T17:54:40.297Z', to: '2026-12-22T19:57:00Z' 
 const PRINTED_COPY = /more manager friendly|root cause analysis format/i;
 // The project work ended here. Later practice and talk about this page are not shown.
 const END = '2026-12-22T20:03:00Z';
+// One paragraph of a later AI message described that conversation. A visible note replaces it.
+const DESCRIBED_COPY = /^\*\*Know this before the review:\*\*.*$/m;
+const DESCRIBED_NOTE =
+  '[Paragraph removed: it described the project update and client email conversation that is left out of this page.]';
 let omitted = 0;
 let hiddenResults = 0;
 
@@ -252,7 +256,7 @@ function conversation(file: string, isSubagent = false): string {
         counts.assistant++;
         const who = isSubagent ? 'Subagent' : 'AI';
         html.push(
-          `<section class="ai"><h3>${who} ${time(e)}</h3>${markdown(b.text ?? '')}</section>`,
+          `<section class="ai"><h3>${who} ${time(e)}</h3>${markdown((b.text ?? '').replace(DESCRIBED_COPY, DESCRIBED_NOTE))}</section>`,
         );
       } else if (b.type === 'text' && e.isMeta) {
         html.push(note('Added automatically', b.text ?? ''));
@@ -279,6 +283,7 @@ const started = (file: string): string => read(file).find((e) => e.timestamp)?.t
 const sessions = readdirSync(dir)
   .filter((f) => f.endsWith('.jsonl'))
   .map((f) => join(dir, f))
+  .filter((f) => started(f) < END)
   .sort((a, b) => started(a).localeCompare(started(b)));
 
 const parts = sessions.map((file, i) => {
@@ -329,8 +334,8 @@ ${parts.join('\n')}
 </html>
 `;
 
-const summary = `<p>The ${sessions.length} Claude Code sessions of this project, in order, with their subagents. This history ends on 23 December, when the project work was finished. Later interview practice and discussion about what to include in this history are not shown. Times are India Standard Time. Click a grey row to see a command and its full result. Not included: tool setup records, one setup request that was stopped and sent again, a conversation on 22 December, from 23:24, about writing a project update and a client email, including what to tell the client about results and limits (and ${hiddenResults} command results that printed it), and AI reasoning the tool did not save.</p>
-<p><strong>Redacted:</strong> the user's email address, an account ID, and the names of unrelated sessions, tools and projects on the same computer are replaced with <code>${MARK}</code> (${redactions} places). No other text in the messages, commands or results below was changed.</p>
+const summary = `<p>The ${sessions.length} Claude Code sessions of this project, in order, with their subagents. This history ends on 23 December, when the project work was finished. Later interview practice and discussion about what to include in this history are not shown. Times are India Standard Time. Click a grey row to see a command and its full result. Not included: tool setup records, one setup request that was stopped and sent again, a conversation on 22 December, from 23:24, about writing a project update and a client email, including what to tell the client about results and limits (and ${hiddenResults} command results that printed it, and one paragraph of the last AI message that described it), and AI reasoning the tool did not save.</p>
+<p><strong>Redacted:</strong> the user's email address, an account ID, and the names and descriptions of unrelated sessions, tools and projects on the same computer are replaced with <code>${MARK}</code> (${redactions} places). Apart from the parts listed above, no other text in the messages, commands or results below was changed.</p>
 <p>${counts.user} user messages, ${counts.answers} decision prompts, ${counts.assistant} AI messages, ${counts.tools} tool calls.</p>`;
 
 const guide = readFileSync(new URL('chat-guide.html', import.meta.url), 'utf8');
