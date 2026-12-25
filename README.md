@@ -42,7 +42,7 @@ The load generator uses all the CPU it can get, so close other heavy programs fi
 ## Project docs
 
 - [Design document](docs/DESIGN.md)
-- [AI chat history](docs/chat-history.html) (HTML; download it and open it in a browser)
+- [AI chat history](https://kshitij-kamble.github.io/webhook-ingestion-system-design/chat-history.html)
 - [Backlog](docs/backlog.md)
 - [Acceptance criteria](docs/acceptance-criteria.md)
 - [Definition of done](docs/definition-of-done.md)
