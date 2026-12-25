@@ -41,6 +41,7 @@ The load generator uses all the CPU it can get, so close other heavy programs fi
 
 ## Project docs
 
+- [Design document](docs/DESIGN.md)
 - [AI chat history](docs/chat-history.html) (HTML; download it and open it in a browser)
 - [Backlog](docs/backlog.md)
 - [Acceptance criteria](docs/acceptance-criteria.md)
